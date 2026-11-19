@@ -11,7 +11,7 @@ DIM = "#abc0b7"
 ACCENT = "#e9c483"
 RULE = "#405451"
 SELECTED = "#3c5551"
-TABS = ("Identity", "Perception", "Knowledge", "Memory", "Activity", "Office", "Puzzle", "LLM")
+TABS = ("Identity", "Perception", "Knowledge", "Memory", "Activity", "Office", "Puzzle", "LLM", "Agents")
 
 
 def display_name(identifier):
@@ -37,6 +37,9 @@ def sections(engine, agent, view, tab):
     profile = engine.profiles[agent]
     memory = engine.memory[agent]
     activity = engine.activity[agent]
+    if tab == "Agents":
+        return [(p["name"], [("Active" if a in engine.profiles else "Inactive"), p["personality"]["summary"]])
+                for a, p in engine.roster.items()]
     if tab == "Identity":
         traits = profile["personality"]
         return [
@@ -175,6 +178,12 @@ class Inspector:
                 self.select_tab(i)
         return None
 
+    @staticmethod
+    def roster_buttons(rect, engine):
+        top = 69 + 26*((len(TABS)+2)//3)
+        boxes = Inspector.buttons(rect, len(engine.roster)+1, top, 1)
+        return list(zip([*engine.roster, None], boxes))
+
     def draw(self, screen, rect, engine, agent, view):
         screen.set_clip(rect)
         screen.fill(PANEL, rect)
@@ -189,11 +198,20 @@ class Inspector:
 
         for i, box in enumerate(self.buttons(rect, len(ids), 27, len(ids))):
             profile = engine.profiles[ids[i]]
-            button(box, f'{i+1}  {profile["name"]}', ids[i] == agent, profile["color"])
+            button(box, f'{list(engine.roster).index(ids[i])+1}  {profile["name"]}', ids[i] == agent, profile["color"])
         for i, box in enumerate(self.buttons(rect, len(TABS), 59, 3)):
             button(box, TABS[i], i == self.tab, INK)
 
         body_top = 69 + 26*((len(TABS)+2)//3)
+        if TABS[self.tab] == "Agents":
+            for name, box in self.roster_buttons(rect, engine):
+                if name:
+                    status = "active" if name in engine.profiles else "inactive"
+                    label = f'[{"x" if name in self.selected else " "}] {name.title()} ({status})'
+                else:
+                    label = "Restart selected · clear all memories"
+                button(box, label, False, INK if engine.can_select_participants else DIM)
+            body_top += 104
         body = pg.Rect(rect.x+12, rect.y+body_top, max(1, rect.w-24), max(1, rect.h-body_top-10))
         screen.set_clip(body)
         lines = []

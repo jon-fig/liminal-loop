@@ -8,6 +8,9 @@ from urllib.parse import urlsplit
 from dotenv import dotenv_values
 
 
+from ..simulation.roster import participants
+
+
 @dataclass(frozen=True)
 class Settings:
     mode: str = "deterministic"
@@ -21,12 +24,16 @@ class Settings:
     min_interval: float = 2
     max_retries: int = 2
 
+    active_agents: tuple[str, ...] = ("jay", "mark", "stan")
+
     @classmethod
     def load(cls, path=".env", environ=None):
         env = {**dotenv_values(path, interpolate=False), **(os.environ if environ is None else environ)}
+        raw = env.get("ACTIVE_AGENTS", ",".join(cls.active_agents)) or ""
+        active = participants((name.strip() for name in raw.split(",")), cls.active_agents)
         mode = env.get("CONTROLLER_MODE", cls.mode)
         if mode == "deterministic":
-            return cls()
+            return cls(active_agents=active)
         if mode != "llm":
             raise ValueError("CONTROLLER_MODE must be deterministic or llm.")
         if env.get("LLM_PROVIDER", cls.provider) != "groq":
@@ -55,7 +62,7 @@ class Settings:
                 raise ValueError(f"Invalid value for {name}.") from None
             return value
 
-        return cls(mode=mode, api_key=key, model=model, base_url=base,
+        return cls(active_agents=active, mode=mode, api_key=key, model=model, base_url=base,
                    temperature=number("LLM_TEMPERATURE", float, cls.temperature, 0, 2),
                    max_output_tokens=number("LLM_MAX_OUTPUT_TOKENS", int, cls.max_output_tokens, 1),
                    timeout=number("LLM_REQUEST_TIMEOUT", float, cls.timeout, .001),

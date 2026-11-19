@@ -14,10 +14,10 @@ def main():
         settings = Settings.load()
     except ValueError as exc:
         parser.error(str(exc))
-    engine = Engine()
+    engine = Engine(active_agents=settings.active_agents)
     if settings.mode == "llm":
         from .llm.controller import groq_controllers
-        engine.controllers.update(groq_controllers(settings, engine.profiles))
+        engine.controllers.update(groq_controllers(settings, engine.roster))
     try:
         if args.headless is not None:
             for _ in range(args.headless):

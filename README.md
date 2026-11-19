@@ -54,6 +54,12 @@ The CLI reads `.env` in its working directory with python-dotenv. Exported envir
 
 Groq lists `openai/gpt-oss-120b` with JSON Object Mode. The client calls the OpenAI-compatible `/chat/completions` endpoint with tool use disabled and validates the returned JSON locally. Account access and rate limits vary. Authentication and unavailable-model errors pause the experiment on the same agent. [Groq model card](https://console.groq.com/docs/model/openai/gpt-oss-120b) · [API reference](https://console.groq.com/docs/api-reference) · [Account rate limits](https://console.groq.com/docs/rate-limits)
 
+## Participants
+
+Set `ACTIVE_AGENTS=stan`, `ACTIVE_AGENTS=jay,mark` or `ACTIVE_AGENTS=jay,mark,stan` in either controller mode. Any nonempty subset works. Turns follow the listed order. Only participants spawn, receive decisions and count toward escape. Keys **1/2/3** always address Jay/Mark/Stan. **Tab** cycles participants.
+
+While paused with no movement or request pending, open **Agents**, toggle names, then click **Restart selected · clear all memories**. This starts cycle 1 in roster order with fresh memories and counters. **R** during play resets the world cycle with the same participants and their discoveries intact.
+
 ## Hangman Terminal
 
 Coordinates are zero-based Tiled tiles. North decreases y.
@@ -69,7 +75,7 @@ The terminal starts at `__-_-_____-__-____`. Its keyboard has **A, D, G, I, N, V
 
 A correct letter locks into its slot for the cycle. Each distinct incorrect slot-letter pair lights a fault lamp. An exact repeat, an invalid input or an occupied slot costs zero faults. The sixth fault records the failed cycle and restores spawns, locks, clues and a blank terminal. Routes, pending decisions and current activity clear. Each employee retains their own discoveries, readings and remembered speech.
 
-The fourteenth correct placement releases both locks. The doors are still closed. Approach either door, interact to open it, then step through it onto its marked exit tile. The left door at **(30, 3)** leads to **(30, 2)** and the right door at **(35, 3)** leads to **(35, 2)**. Each employee leaves independently and vacates the tile. The remaining employees keep taking turns. The third escape starts the fade to black and opens the completion screen with totals and each employee's exit.
+The fourteenth correct placement releases both locks. The doors are still closed. Approach either door, interact to open it, then step through it onto its marked exit tile. The left door at **(30, 3)** leads to **(30, 2)** and the right door at **(35, 3)** leads to **(35, 2)**. Each employee leaves independently and vacates the tile. The remaining employees keep taking turns. The last participating employee’s escape starts the fade to black and opens the completion screen with totals and each employee's exit.
 
 ## Try a shift
 

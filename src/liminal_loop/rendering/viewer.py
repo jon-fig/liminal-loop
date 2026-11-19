@@ -29,6 +29,7 @@ class Viewer:
                 if gid:
                     self.static.blit(self.sprite(gid), (i%m.width*m.size, i//m.width*m.size))
         self.ids = list(engine.profiles)
+        self.inspector.selected = set(self.ids)
         self.agent = self.ids[0]
         self.fov = self.help = self.debug = False
         self.message = ""
@@ -127,8 +128,12 @@ class Viewer:
                 self.terminal.key(k)
             return
         if k in (pg.K_1, pg.K_2, pg.K_3, pg.K_TAB):
-            idx = (self.ids.index(self.agent)+1)%len(self.ids) if k == pg.K_TAB else k-pg.K_1
-            self.select(self.ids[idx])
+            candidate = (self.ids[(self.ids.index(self.agent)+1)%len(self.ids)] if k == pg.K_TAB
+                         else list(e.roster)[k-pg.K_1])
+            if candidate in self.ids:
+                self.select(candidate)
+            else:
+                self.message = f"{candidate.title()} is inactive."
         elif k in (pg.K_w, pg.K_s, pg.K_a, pg.K_d):
             dx, dy = {pg.K_w:(0,-1), pg.K_s:(0,1), pg.K_a:(-1,0), pg.K_d:(1,0)}[k]
             x, y = e.positions[self.agent]
@@ -196,6 +201,23 @@ class Viewer:
         if button == 1 and self.toggle_rect.collidepoint(pos):
             self.toggle_inspector()
         elif self.inspector.open and self.panel.collidepoint(pos) and button == 1:
+            if TABS[self.inspector.tab] == "Agents":
+                for name, box in self.inspector.roster_buttons(self.panel, self.e):
+                    if box.collidepoint(pos):
+                        if not self.e.can_select_participants:
+                            self.message = "Pause and finish the current operation first."
+                        elif name:
+                            self.inspector.selected.symmetric_difference_update([name])
+                        elif self.inspector.selected:
+                            active = [a for a in self.e.roster if a in self.inspector.selected]
+                            self.e.restart_experiment(active)
+                            self.ids = active
+                            self.select(active[0])
+                            self.review_complete = self.help = False
+                            self.fade_start = None
+                        else:
+                            self.message = "Select at least one agent."
+                        return
             selected = self.inspector.click(pos, self.panel, self.ids)
             if selected:
                 self.select(selected)
@@ -281,7 +303,7 @@ class Viewer:
                 pg.draw.circle(s, INK, r.center, radius+3, 2)
             pg.draw.circle(s, BG, r.center, radius+1)
             pg.draw.circle(s, e.profiles[k]["color"], r.center, radius)
-            glyph = self.small.render(str(i+1), True, BG)
+            glyph = self.small.render(str(list(e.roster).index(k)+1), True, BG)
             s.blit(glyph, glyph.get_rect(center=r.center))
         if self.debug or self.fov:
             visible = set(view["tiles"])

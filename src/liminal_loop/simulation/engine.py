@@ -12,6 +12,7 @@ from . import perception
 from .controller import Controller, DecisionContext, DeterministicController, Identity, Result
 from .memory import AgentMemory, InMemoryStore, MemoryStore
 from .puzzle import Puzzle
+from .roster import participants
 from .scheduler import DecisionScheduler
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,16 +40,18 @@ class Movement:
 
 
 class Engine:
-    def __init__(self, root=ROOT, puzzle_type=Puzzle, *,
+    def __init__(self, root=ROOT, puzzle_type=Puzzle, *, active_agents=None,
                  controllers: dict[str, Controller] | None = None, memory_store: MemoryStore | None = None):
         def read(name):
             return json.loads((root / "config" / (name + ".json")).read_text())
         self.config = read("simulation")
         self.map = load_map(root / self.config["map"])
-        self.profiles = read("agents")
+        self.roster = read("agents")
+        active = participants(self.roster if active_agents is None else active_agents, self.roster)
+        self.profiles = {a: self.roster[a] for a in active}
         self.objects = read("objects")
         fixtures = self.map.fixtures
-        if {k for k, v in fixtures.items() if v.kind == "spawn"} != self.profiles.keys():
+        if {k for k, v in fixtures.items() if v.kind == "spawn"} != self.roster.keys():
             raise ValueError("Spawn names must match agent profiles")
         if {k for k, v in fixtures.items() if v.kind in {"document", "painting", "terminal", "door"}} != self.objects.keys():
             raise ValueError("Object names must match metadata")
@@ -59,7 +62,7 @@ class Engine:
             raise ValueError("Puzzle needs its terminal and an exit threshold for each door")
         self.store = InMemoryStore() if memory_store is None else memory_store
         self.memory = {a: self.store.load(a) or AgentMemory() for a in self.profiles}
-        self.controllers = {a: DeterministicController() for a in self.profiles}
+        self.controllers = {a: DeterministicController() for a in self.roster}
         self.controllers.update(controllers or {})
         self.puzzle_type = puzzle_type
         self.scheduler = DecisionScheduler(self)
@@ -75,11 +78,21 @@ class Engine:
         self.escaped = {}
         self.reset()
 
-    def restart_experiment(self):
+    @property
+    def can_select_participants(self):
+        return not (self.scheduler.running or self.scheduler.single_step or self.scheduler.pending or self.movement)
+
+    def restart_experiment(self, active_agents=None):
+        if active_agents is not None:
+            if not self.can_select_participants:
+                raise ValueError("Pause and finish pending movement or requests before changing participants.")
+            active = participants(active_agents, self.roster)
+            self.profiles = {a: self.roster[a] for a in active}
+            self.scheduler.order = active
         self.scheduler.pause()
+        self.memory = {a: AgentMemory() for a in self.profiles}
         for agent, controller in self.controllers.items():
-            self.memory[agent] = AgentMemory()
-            self.store.save(agent, self.memory[agent])
+            self.store.save(agent, self.memory.get(agent, AgentMemory()))
             if hasattr(controller, "reset_diagnostics"):
                 controller.reset_diagnostics()
         self._start_experiment()
