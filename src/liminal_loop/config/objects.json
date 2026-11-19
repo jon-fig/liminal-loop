@@ -2,13 +2,13 @@
   "eden_painting": {
     "name": "Garden painting",
     "description": "A small oil painting of the Garden of Eden hangs in a brass frame.",
-    "content": "Two people rest beneath a fruit tree beside still water. A serpent sleeps along a branch. The brass plate reads Garden of Eden.",
+    "content": "Two people rest beneath a fruit tree beside still water. A serpent sleeps along a branch. The brass plate reads In The Garden of Eden.",
     "clue": "The painting depicts the Garden of Eden."
   },
   "metal_wings": {
     "name": "Metal Wings",
     "description": "A single sheet held flat behind glass.",
-    "content": "Someone folded the iron butterfly along the crease and filed it under Eden."
+    "content": "A declaration of devotion, repeated like a chant. A psychedelic anthem from the summer of 1968."
   },
   "release_record": {
     "name": "Redacted record",
