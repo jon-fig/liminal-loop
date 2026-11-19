@@ -41,7 +41,7 @@ The CLI reads `.env` in its working directory with python-dotenv. Exported envir
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `CONTROLLER_MODE` | `deterministic` | Select `llm` for all three Groq controllers |
+| `CONTROLLER_MODE` | `deterministic` | Select `llm` for the participants |
 | `LLM_PROVIDER` | `groq` | Chat Completions provider |
 | `GROQ_API_KEY` | empty | Required in LLM mode |
 | `LLM_MODEL` | `openai/gpt-oss-120b` | Exact requested model ID |
@@ -79,7 +79,7 @@ The fourteenth correct placement releases both locks. The doors are still closed
 
 ## Try a shift
 
-The viewer opens paused with Jay selected. Press **V** to see her sight radius, then **N** to run her first decision. Press **N** again for Mark's decision. Open **Perception** to compare what each can see. Walk Jay up to the garden painting and press **E**. Switch to Mark's **Knowledge** tab to compare his readings with Jay's.
+With the default roster the viewer opens paused with Jay selected. Press **V** to see her sight radius, then **N** to run her first decision. Press **N** again for Mark's decision. Open **Perception** to compare what each can see. Walk Jay up to the garden painting and press **E**. Switch to Mark's **Knowledge** tab to compare his readings with Jay's.
 
 Press **T** anywhere to open the remote Overseer keyboard. Select a numbered slot with the arrows or a click, then type or click a letter to submit it. The keyboard advances after a correct placement. For a reset test, submit **V** once to each of slots **0–5**. The new cycle starts immediately. Remote attempts are credited to the Overseer and spend zero agent decisions. Use the **Puzzle** tab to review attempts across the reset.
 
@@ -159,7 +159,7 @@ Room names come from the agent's own position. Sighted thresholds and doors stay
 | Persistent memories | First room visits, readings, own correct and failed slot-letter discoveries, correct slots explicitly inspected, latest eight heard messages with speaker and time | Across resets, per agent |
 | Overseer records | Floor events, placement attempts and totals, completed or failed terminal cycles, conversation with listeners | Last 512 floor events, latest 128 attempts, cycle summaries and full transcript within this experiment |
 
-A listener receives the speaker and message. Reading the underlying document is a separate action. Reset restores spawns, doors, and puzzle progress, clears active routes and recent events, and starts the decision order with Jay. The in-process `MemoryStore` interface has `load(agent_id)` and `save(agent_id, memory)` methods. A caller can share an `InMemoryStore` between engine instances.
+A listener receives the speaker and message. Reading the underlying document is a separate action. Reset restores spawns, doors, and puzzle progress, clears active routes and recent events, and starts the decision order with the first participant. The in-process `MemoryStore` interface has `load(agent_id)` and `save(agent_id, memory)` methods. A caller can share an `InMemoryStore` between engine instances.
 
 ### Actions and scheduling
 
@@ -180,7 +180,7 @@ The `Puzzle.on_action` hook still records inspections and interactions. The term
 
 ### Requests, errors and usage
 
-The scheduler pumps one async request between Pygame frames. Accepted multi-tile routes use one decision. Pausing, resetting, taking manual control or quitting cancels pending work and discards stale proposals. Temporary API failures, timeouts and malformed proposals have bounded retries with backoff. Groq's Retry-After deadline applies across all three agents. Exhausting retries leaves the same employee next in line. Inspect **LLM**, then press **N** to retry once through the scheduler or **Space** to resume.
+The scheduler pumps one async request between Pygame frames. Accepted multi-tile routes use one decision. Pausing, resetting, taking manual control or quitting cancels pending work and discards stale proposals. Temporary API failures, timeouts and malformed proposals have bounded retries with backoff. Groq's Retry-After deadline applies across all participants. Exhausting retries leaves the same employee next in line. Inspect **LLM**, then press **N** to retry once through the scheduler or **Space** to resume.
 
 Requests include compact runs of personally observed floor tiles, the employee's readings and placement discoveries, up to eight heard messages, ten recent autobiographical entries, six environmental events and five action results. Only the engine can apply a proposal. A valid attempt to act on an out-of-reach object produces an ordinary failed in-world action.
 
@@ -208,3 +208,7 @@ Run `python -m pytest -q` for the full suite. `python -m pytest -q tests/test_te
 The deterministic policy is an exploration baseline. The remote keyboard and scripted tests provide repeatable solutions. Live agents choose their own actions and may fail to escape. Groq access, quotas and reported usage depend on the account. A cancelled request may already have reached the provider. Memories, diagnostics and the completion summary live in process for the duration of the experiment.
 
 Movement already advances locally while a route is in flight. Earlier versions also stopped on repeat room crossings. A familiar boundary now allows travel to continue unless fresh discoveries or obstacles interrupt it. Personal inspection records retain the last inspected door or terminal state for comparison. Recent outcomes identify attempted fixtures and destinations. The prompt keeps the existing eight-message heard-speech window while Office retains the transcript.
+
+**LLM** shows attempted, successful, failed and cancelled requests and the latest 24 attempts per participant. Success means a schema-valid model action. Reported totals include usage on invalid proposals. The average uses successful proposals with a reported total or both input and output counts. Cached input and reasoning output are subsets when supplied. Missing counts are unknown. Attempt latency covers the provider call and validation and excludes pacing. A rate-limit entry records safe numeric limit headers, retry delay and disposition. The existing global interval and Retry-After gate apply across participants. Account quotas vary. Historical TPM divides reported tokens by experiment wall time, including pauses, ending at the final escape.
+
+Open **Prompt** for the selected participant’s latest sanitized outbound messages, including retry instructions. Scroll with the wheel or PgDn. Section sizes are serialized character counts. The inspector retains one prompt per agent up to 131,072 content characters. Larger requests show their size.

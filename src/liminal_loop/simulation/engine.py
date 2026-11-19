@@ -1,5 +1,6 @@
 """Authoritative simulation. Only the scheduler calls controllers."""
 import json
+import time
 from collections import deque
 from copy import deepcopy
 from dataclasses import asdict, dataclass
@@ -69,6 +70,8 @@ class Engine:
         self._start_experiment()
 
     def _start_experiment(self):
+        self.started_at = time.monotonic()
+        self.finished_at = None
         self.events = deque(maxlen=512)
         self.conversation = []
         self.attempts = deque(maxlen=128)
@@ -105,7 +108,10 @@ class Engine:
         diagnostics = {a: self.scheduler.diagnostics(a) for a in self.profiles}
         usage = {k: sum(d.get(k, 0) for d in diagnostics.values())
                  for k in ("requests", "usage_reports", "input_tokens", "output_tokens", "total_tokens", "provider_errors")}
-        return dict(cycle=self.cycle, tick=self.tick, complete=self.complete, escaped=deepcopy(self.escaped),
+        elapsed = (self.finished_at or time.monotonic()) - self.started_at
+        return dict(active_count=len(self.profiles), elapsed_seconds=elapsed,
+                    average_tpm=60*usage["total_tokens"]/elapsed if elapsed > 0 else 0,
+                    cycle=self.cycle, tick=self.tick, complete=self.complete, escaped=deepcopy(self.escaped),
                     placements=dict(self.placement_totals), llm=usage, agents=diagnostics)
 
     @property
@@ -281,6 +287,7 @@ class Engine:
             self.departure_views[agent]["recent_events"] = deepcopy(list(self.recent[agent]))
             self.activity[agent].state = "Escaped"
             if self.complete:
+                self.finished_at = time.monotonic()
                 self.scheduler.pause()
                 self.log(None, "Cycle complete")
             return result

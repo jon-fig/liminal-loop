@@ -1,6 +1,7 @@
 """Private prompts, bounded retries and usage accounting for sequential LLM decisions."""
 import asyncio
 import json
+import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -35,7 +36,18 @@ def runs(points):
     return rows
 
 
-def messages_for(context: DecisionContext):
+def sanitized(value, secret):
+    if isinstance(value, str):
+        value = value.replace(secret, "[redacted]") if secret else value
+        return re.sub(r"(?i)authorization\s*:[^\r\n]*|bearer\s+\S+|gsk_[\w-]+", "[redacted]", value)
+    if isinstance(value, dict):
+        return {sanitized(k, secret): sanitized(v, secret) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [sanitized(v, secret) for v in value]
+    return value
+
+
+def messages_for(context: DecisionContext, secret=""):
     v, k = context.observation, context.knowledge
     events = v["recent_events"]
     visible = set(v["walkable"])
@@ -57,8 +69,8 @@ def messages_for(context: DecisionContext):
                    if key not in {"content", "clue", "rules", "description", "letters", "correct", "message"}}
         personal["last_result"] = dict(context.recent_results[-1] if context.recent_results else {},
                                        ok=result["ok"], message=result["message"][:400], details=details)
-    return [dict(role="system", content=WORLD_RULES + "\nYour identity: " + json.dumps(context.identity)),
-            dict(role="user", content=json.dumps(personal, separators=(",", ":"), ensure_ascii=False))]
+    return [dict(role="system", content=WORLD_RULES + "\nYour identity: " + json.dumps(sanitized(context.identity, secret))),
+            dict(role="user", content=json.dumps(sanitized(personal, secret), separators=(",", ":"), ensure_ascii=False))]
 
 
 class RequestGate:
@@ -88,14 +100,33 @@ class Diagnostics:
     last_action: dict | None = None
     errors: deque = field(default_factory=lambda: deque(maxlen=8))
 
-    def account(self, usage):
+    successful: int = 0
+    failed: int = 0
+    cancelled: int = 0
+    successful_reported_tokens: int = 0
+    successful_total_reports: int = 0
+    cached_tokens: int | None = None
+    reasoning_tokens: int | None = None
+    history: deque = field(default_factory=lambda: deque(maxlen=24))
+    prompt_characters: int = 0
+    prompt: list = field(default_factory=list)
+
+    def account(self, usage, record):
         reported = False
         for key, attr in (("prompt_tokens", "input_tokens"), ("completion_tokens", "output_tokens"),
                           ("total_tokens", "total_tokens")):
             value = usage.get(key)
             if type(value) is int and value >= 0:
                 setattr(self, attr, getattr(self, attr)+value)
+                record[attr] = value
                 reported = True
+        for group, key, attr in (("prompt_tokens_details", "cached_tokens", "cached_tokens"),
+                                 ("completion_tokens_details", "reasoning_tokens", "reasoning_tokens")):
+            details = usage.get(group)
+            value = details.get(key) if isinstance(details, dict) else None
+            if type(value) is int and value >= 0:
+                setattr(self, attr, (getattr(self, attr) or 0)+value)
+                record[attr] = value
         if reported:
             self.usage_reports += 1
 
@@ -112,11 +143,13 @@ class LLMController:
 
     def diagnostics(self):
         d = self.stats
-        return {**vars(d), "errors": list(d.errors), "controller": type(self).__name__,
+        return {**vars(d), "history": list(d.history),
+                "average": d.successful_reported_tokens / d.successful_total_reports if d.successful_total_reports else None,
+                "errors": list(d.errors), "controller": type(self).__name__,
                 "provider": self.settings.provider, "model": self.settings.model}
 
     async def decide(self, context):
-        messages = messages_for(context)
+        messages = messages_for(context, self.settings.api_key)
         d, s = self.stats, self.settings
         try:
             for attempt in range(s.max_retries+1):
@@ -124,31 +157,65 @@ class LLMController:
                 await self.gate.wait()
                 d.requests += 1
                 d.state = "Requesting"
+                started = time.monotonic()
+                record = dict(sequence=d.requests, agent=context.identity["id"], provider=s.provider, model=s.model,
+                              status="pending", latency=None, action=None, category=None,
+                              input_tokens=None, output_tokens=None, total_tokens=None)
+                d.history.append(record)
+                d.prompt_characters = sum(len(m["content"]) for m in messages)
+                d.prompt = messages if d.prompt_characters <= 131072 else []
                 try:
                     async with asyncio.timeout(s.timeout):
                         reply = await self.provider.complete(messages)
-                    d.account(reply.usage)
+                    d.account(reply.usage, record)
                     action = parse_action(reply.content, s.api_key)
+                except asyncio.CancelledError:
+                    d.cancelled += 1
+                    record.update(status="cancelled", category="cancellation")
+                    raise
                 except (DecisionError, TimeoutError) as exc:
+                    d.failed += 1
                     if isinstance(exc, TimeoutError):
-                        exc = ProviderError("Groq request timed out.", retryable=True)
+                        exc = ProviderError("Groq request timed out.", retryable=True, category="timeout")
                     if isinstance(exc, ProviderError):
                         d.provider_errors += 1
                         self.gate.defer(exc.retry_after)
+                        record.update(category=exc.category, retry_after=exc.retry_after, limits=exc.limits)
                         retry = exc.retryable
                     else:
+                        record["category"] = "invalid_action"
                         d.invalid_responses += 1
                         retry = True
                         messages = messages[:2] + [dict(role="user", content="Return one complete JSON action using the listed shapes.")]
                     d.errors.append(str(exc))
                     if not retry or attempt == s.max_retries:
+                        record["status"] = "failed"
                         d.state = "Error"
                         raise DecisionError(str(exc)) from None
-                    self.gate.defer(min(2 ** attempt, 8))
+                    delay = max(min(2 ** attempt, 8), record.get("retry_after", 0), s.min_interval)
+                    record.update(status="retry scheduled", delay=delay)
+                    self.gate.defer(delay)
+                except Exception:
+                    d.failed += 1
+                    d.provider_errors += 1
+                    d.state = "Error"
+                    record.update(status="failed", category="unexpected")
+                    d.errors.append("Unexpected provider response.")
+                    raise DecisionError("Unexpected provider response.") from None
                 else:
+                    record.update(status="success", action=action["action"])
+                    d.successful += 1
+                    measured = record["total_tokens"]
+                    if measured is None and record["input_tokens"] is not None and record["output_tokens"] is not None:
+                        measured = record["input_tokens"] + record["output_tokens"]
+                    if measured is not None:
+                        d.successful_reported_tokens += measured
+                        d.successful_total_reports += 1
                     d.last_action = action
                     d.state = "Idle"
                     return action
+                finally:
+                    record["latency"] = time.monotonic() - started
         except asyncio.CancelledError:
             d.state = "Cancelled"
             raise

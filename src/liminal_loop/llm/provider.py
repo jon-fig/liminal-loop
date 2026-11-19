@@ -11,8 +11,10 @@ from ..simulation.controller import DecisionError
 
 
 class ProviderError(DecisionError):
-    def __init__(self, message, *, retryable=False, retry_after=0.0):
+    def __init__(self, message, *, retryable=False, retry_after=0.0, category="provider", limits=None):
         super().__init__(message)
+        self.category = category
+        self.limits = limits or {}
         self.retryable = retryable
         self.retry_after = retry_after
 
@@ -54,9 +56,9 @@ class GroqProvider:
                 response = await client.post(s.base_url + "/chat/completions", json=payload,
                                              headers={"Authorization": "Bearer " + s.api_key})
         except httpx.TimeoutException:
-            raise ProviderError("Groq request timed out.", retryable=True) from None
+            raise ProviderError("Groq request timed out.", retryable=True, category="timeout") from None
         except httpx.RequestError:
-            raise ProviderError("Could not connect to Groq.", retryable=True) from None
+            raise ProviderError("Could not connect to Groq.", retryable=True, category="connection") from None
 
         status = response.status_code
         try:
@@ -68,11 +70,21 @@ class GroqProvider:
             code = error.get("code") if isinstance(error, dict) else None
             if status == 404 or code in ("model_not_found", "model_decommissioned", "model_permission_blocked"):
                 raise ProviderError(f"Groq model {s.model} is unavailable for this account (HTTP {status}).")
-            if status in (401, 403):
+            quota = status == 402 or code in ("insufficient_quota", "quota_exceeded", "billing_hard_limit_reached")
+            if status in (401, 403) and not quota:
                 raise ProviderError(f"Groq denied access to {s.model} (HTTP {status}). Check the API key and model access.")
             retry = status in (408, 429) or 500 <= status < 600
-            reason = "rate limit" if status == 429 else "request error"
-            raise ProviderError(f"Groq {reason} for {s.model} (HTTP {status}).", retryable=retry,
+            limits = {}
+            for metric in ("requests", "tokens"):
+                for measure in ("limit", "remaining"):
+                    name = f"x-ratelimit-{measure}-{metric}"
+                    value = response.headers.get(name, "")
+                    if value.isascii() and value.isdecimal() and len(value) <= 16:
+                        limits[name] = int(value)
+            category = "quota" if quota else "rate_limit" if status == 429 else f"http_{status}"
+            reason = category.replace("_", " ") if quota or status == 429 else "request error"
+            raise ProviderError(f"Groq {reason} for {s.model} (HTTP {status}).", retryable=retry and not quota,
+                                category=category, limits=limits,
                                 retry_after=retry_seconds(response.headers.get("retry-after")))
         if not isinstance(data, dict):
             raise ProviderError("Groq returned an invalid response envelope.", retryable=True)

@@ -28,3 +28,31 @@ def test_private_inspection_state_and_failed_target():
     assert next(f for f in prompt["fixtures"] if f["id"]=="left")["state"] == "CLOSED"
     e.reset()
     assert "left" in e.memory["jay"].inspections and not e.memory["mark"].inspections
+
+
+def test_render_frames_and_route_ticks_share_one_model_request():
+    import httpx
+    from liminal_loop.llm.controller import groq_controllers
+    from liminal_loop.llm.provider import GroqProvider
+    from liminal_loop.llm.settings import Settings
+
+    e = Engine(active_agents=["jay"])
+    def respond(request):
+        return httpx.Response(200, json={"choices":[{"finish_reason":"stop","message":{
+            "content":json.dumps(dict(action="move_to",target=[7,11]))}}]})
+    settings = Settings(mode="llm",api_key="mock-only",min_interval=0)
+    provider = GroqProvider(settings,httpx.MockTransport(respond))
+    e.controllers.update(groq_controllers(settings,e.profiles,provider))
+    scheduler = e.scheduler
+    try:
+        scheduler.resume()
+        scheduler.update(scheduler.interval)
+        for _ in range(40):
+            scheduler.update(0)
+        assert e.movement and e.tick == 1
+        while e.movement:
+            scheduler.update(scheduler.interval)
+        assert e.positions["jay"] == (7,11)
+        assert e.controllers["jay"].stats.requests == 1
+    finally:
+        scheduler.close()

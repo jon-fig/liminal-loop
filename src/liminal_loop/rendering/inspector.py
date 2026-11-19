@@ -11,7 +11,7 @@ DIM = "#abc0b7"
 ACCENT = "#e9c483"
 RULE = "#405451"
 SELECTED = "#3c5551"
-TABS = ("Identity", "Perception", "Knowledge", "Memory", "Activity", "Office", "Puzzle", "LLM", "Agents")
+TABS = ("Identity", "Perception", "Knowledge", "Memory", "Activity", "Office", "Puzzle", "LLM", "Agents", "Prompt")
 
 
 def display_name(identifier):
@@ -99,18 +99,61 @@ def sections(engine, agent, view, tab):
                                  f'{t.get("letter", "")} · {t["outcome"]}' for t in reversed(engine.attempts)]),
             ("Cycle records", [f'C{c["cycle"]} · {c["status"]} · {c["pattern"]}' for c in reversed(engine.cycle_history)]),
         ]
+    if tab == "Prompt":
+        diagnostics = engine.scheduler.diagnostics(agent)
+        messages = diagnostics.get("prompt", [])
+        if not messages:
+            count = diagnostics.get("prompt_characters", 0)
+            note = f"{count} characters exceeds the inspection limit." if count else "No request yet."
+            return [("Last outbound prompt", [note])]
+        system, _, identity = messages[0]["content"].partition("\nYour identity: ")
+        observation = messages[1]["content"]
+        sizes = sorted(((len(json.dumps(v, separators=(",", ":"), ensure_ascii=False)), k)
+                        for k, v in json.loads(observation).items()), reverse=True)
+        return [("Observation sections · characters", [f"{k} · {n}" for n, k in sizes]),
+                (f"System rules · {len(system)} chars", [system]),
+                (f"Identity · {len(identity)} chars", [identity]),
+                (f"User observation · {len(observation)} chars", [observation]),
+                ("Retry instruction", [m["content"] for m in messages[2:]])]
     if tab == "LLM":
-        d = engine.scheduler.diagnostics(agent)
+        summary = engine.summary()
+        g = summary["llm"]
+        d = summary["agents"][agent]
+        history = d.get("history", [])
+        last = history[-1] if history else {}
+        average = d.get("average")
+        def reported(value):
+            return "unreported" if value is None else str(value)
+
+        attempts = []
+        for r in reversed(history):
+            line = f'#{r["sequence"]} {r["agent"]} · {r["provider"]}/{r["model"]} · {r["status"]}'
+            if r["latency"] is not None:
+                line += f' · {r["latency"]:.2f}s'
+            line += f' · {r["action"] or r["category"] or "pending"}'
+            attempts.append(line)
+            attempts.append(" / ".join(str(r[k]) if r[k] is not None else "–"
+                                       for k in ("input_tokens", "output_tokens", "total_tokens")) + " in/out/total")
+            if r.get("delay") or r.get("retry_after"):
+                attempts.append(f'Retry delay {r.get("delay") or r["retry_after"]}s')
+            attempts.extend(f'{k} · {v}' for k, v in r.get("limits", {}).items())
         return [
             ("Controller", [d["controller"], f'{d.get("provider", "Local")} · {d.get("model", "Deterministic")}']),
             ("Request state", [d["state"]]),
-            ("Requests and reported tokens", [f'{d.get("requests", 0)} requests · {d.get("usage_reports", 0)} usage reports',
-                                             f'{d.get("input_tokens", 0)} input · {d.get("output_tokens", 0)} output',
-                                             f'{d.get("total_tokens", 0)} total']),
+            ("Experiment", [f'{summary["active_count"]} active · {g["requests"]} requests · {g["provider_errors"]} provider errors',
+                            f'{g["input_tokens"]} input · {g["output_tokens"]} output · {g["total_tokens"]} total',
+                            f'{summary["elapsed_seconds"]:.0f}s elapsed · {summary["average_tpm"]:.0f} historical avg TPM']),
+            ("Selected agent", [f'{d.get("requests",0)} attempted · {d.get("successful",0)} successful',
+                                f'{d.get("failed",0)} failed · {d.get("cancelled",0)} cancelled',
+                                f'{d.get("usage_reports",0)} usage reports · {d.get("total_tokens",0)} total',
+                                f'{d.get("input_tokens",0)} input · {d.get("output_tokens",0)} output',
+                                f'Average per reported success · {average:.1f}' if average is not None else "Average unavailable",
+                                f'Last input/output · {reported(last.get("input_tokens"))} / {reported(last.get("output_tokens"))}',
+                                f'Cached input · {reported(d.get("cached_tokens"))} · reasoning output · {reported(d.get("reasoning_tokens"))}',
+                                f'{d.get("provider_errors",0)} provider errors · {d.get("invalid_responses",0)} invalid actions']),
             ("Last model action", [json.dumps(d["last_action"])] if d.get("last_action") else []),
-            ("Provider errors", [str(d.get("provider_errors", 0))]),
-            ("Invalid responses", [str(d.get("invalid_responses", 0))]),
             ("Recent errors", list(reversed(d.get("errors", [])))),
+            ("Recent requests", attempts),
         ]
     conversation = []
     for event in reversed(engine.conversation):
