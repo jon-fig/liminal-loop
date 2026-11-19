@@ -14,6 +14,7 @@ class SeenObject(TypedDict):
     distance: int
     near: bool
     state: NotRequired[str]
+    terminal: NotRequired[dict]
 
 
 class Observation(TypedDict):
@@ -53,21 +54,23 @@ def observe(world, agent) -> Observation:
     pos = world.positions[agent]
     tiles = visible_tiles(world, agent)
     walkable = {p for p in tiles if world.map.floor(p) and not world.blocked_door(p)}
-    agents = {k: p for k, p in world.positions.items() if k != agent and p in tiles}
+    agents = {k: p for k, p in world.positions.items() if k != agent and k not in world.escaped and p in tiles}
     known_exits = dict(world.memory[agent].known_exits)
     objects = []
     for f in world.map.fixtures.values():
         if f.pos not in tiles or f.kind == "spawn":
             continue
-        if f.kind in {"passage", "door"}:
+        if f.kind in {"passage", "door", "exit"}:
             known_exits[f.id] = f.pos
-        if f.kind == "passage":
+        if f.kind in {"passage", "exit"}:
             continue
         steps = distance(pos, f.pos)
         item = SeenObject(id=f.id, kind=f.kind, name=world.objects[f.id]["name"], pos=f.pos,
                           distance=steps, near=steps <= 1)
         if f.kind == "door":
             item["state"] = world.doors[f.id].value
+        if f.kind == "terminal" and item["near"]:
+            item["terminal"] = world.puzzle.public()
         objects.append(item)
     return Observation(
         agent_id=agent, room=world.map.rooms.get(pos), position=pos, tiles=sorted(tiles),

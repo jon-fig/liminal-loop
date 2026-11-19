@@ -1,6 +1,6 @@
 # Liminal Loop · Registry Annex
 
-Jay, Mark, and Stan wake up in an empty records office. A letter, a carbon copy, and a shift notice offer different accounts of the same procedure. As Overseer, you can follow all three employees or inspect what any one of them has actually learned.
+Jay, Mark, and Stan wake up in the Registry Annex. Three clues in the office point to a title. A letter terminal controls the locks on the two exit doors. As Overseer, you can watch the experiment, inspect each employee's evidence, or operate the terminal yourself.
 
 ## Run
 
@@ -20,18 +20,69 @@ liminal-loop --headless 100
 python -m pytest -q
 ```
 
-Headless mode completes the specified number of **individual decisions** and prints Overseer JSON with the decision count, cycle, final positions, recent floor events, and conversation. The core and its tests can also run directly from source with the standard library.
+The default deterministic mode works offline. Headless mode runs up to the specified number of **individual decisions**, stopping early on completion or a controller error. Its Overseer JSON includes positions, cycle, decisions, placement totals, escapes, conversation and per-agent request statistics. A provider failure exits with status 1. After installing dependencies, you can also run from source.
 
 ```sh
 PYTHONPATH=src python -m liminal_loop.main --headless 100
 PYTHONPATH=src python -m unittest discover -s tests -v
 ```
 
+## First live Groq experiment
+
+From the checkout, copy the example and open the new local file in your editor.
+
+```sh
+cp .env.example .env
+```
+
+Set `CONTROLLER_MODE=llm` and enter your Groq API key as `GROQ_API_KEY`. Run `liminal-loop` from that directory. The viewer starts paused. Press **N** for one request from Jay. Select **LLM** to see its result, then press **Space** to let the experiment run. Use `CONTROLLER_MODE=deterministic liminal-loop --headless 100` for an offline run even when your file selects Groq.
+
+The CLI reads `.env` in its working directory with python-dotenv. Exported environment variables take precedence. The tracked `.env.example` has an empty key. Local credential files are ignored by Git.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CONTROLLER_MODE` | `deterministic` | Select `llm` for all three Groq controllers |
+| `LLM_PROVIDER` | `groq` | Chat Completions provider |
+| `GROQ_API_KEY` | empty | Required in LLM mode |
+| `LLM_MODEL` | `openai/gpt-oss-120b` | Exact requested model ID |
+| `LLM_BASE_URL` | `https://api.groq.com/openai/v1` | HTTPS API base |
+| `LLM_TEMPERATURE` | `0.7` | Sampling temperature from 0 to 2 |
+| `LLM_MAX_OUTPUT_TOKENS` | `1024` | Completion budget per request |
+| `LLM_REQUEST_TIMEOUT` | `60` | Deadline in seconds for each network attempt |
+| `LLM_MIN_REQUEST_INTERVAL` | `2` | Minimum seconds between request starts, shared by all agents |
+| `LLM_MAX_RETRIES` | `2` | Additional attempts per decision, configurable from 0 to 10 |
+
+Groq lists `openai/gpt-oss-120b` with JSON Object Mode. The client calls the OpenAI-compatible `/chat/completions` endpoint with tool use disabled and validates the returned JSON locally. Account access and rate limits vary. Authentication and unavailable-model errors pause the experiment on the same agent. [Groq model card](https://console.groq.com/docs/model/openai/gpt-oss-120b) · [API reference](https://console.groq.com/docs/api-reference) · [Account rate limits](https://console.groq.com/docs/rate-limits)
+
+## Hangman Terminal
+
+Coordinates are zero-based Tiled tiles. North decreases y.
+
+| Fixture | Tile | Where to inspect |
+| --- | --- | --- |
+| Garden painting | (9, 8) | Stand at (9, 9) in the starting office. The frame holds a view of the Garden of Eden. |
+| Metal Wings | (22, 5) | Stand at (22, 6) at the corridor bend. The posted sheet contains an unsigned clue. |
+| Redacted record | (16, 10) | Approach the office printer from (15, 10) or (16, 11). Only a date is legible. |
+| Hangman Terminal | (32, 3) | Stand at (32, 4) in the lobby, between the locked doors. |
+
+The terminal starts at `__-_-_____-__-____`. Its keyboard has **A, D, G, I, N, V**. Slots **0–13** count only letters, from left to right. The five groups use slots **0–1**, **2**, **3–7**, **8–9**, and **10–13**. Hyphens stay fixed and letters can be reused.
+
+A correct letter locks into its slot for the cycle. Each distinct incorrect slot-letter pair lights a fault lamp. An exact repeat, an invalid input or an occupied slot costs zero faults. The sixth fault records the failed cycle and restores spawns, locks, clues and a blank terminal. Routes, pending decisions and current activity clear. Each employee retains their own discoveries, readings and remembered speech.
+
+The fourteenth correct placement releases both locks. The doors are still closed. Approach either door, interact to open it, then step through it onto its marked exit tile. The left door at **(30, 3)** leads to **(30, 2)** and the right door at **(35, 3)** leads to **(35, 2)**. Each employee leaves independently and vacates the tile. The remaining employees keep taking turns. The third escape starts the fade to black and opens the completion screen with totals and each employee's exit.
+
 ## Try a shift
 
-The viewer opens paused with Jay selected. Press **V** to see her sight radius, then **N** to run her first decision. Press **N** again for Mark's decision. Open the **Perception** tab to compare what each can see. To try an inspection yourself, walk beside the paper on the northwest desk and press **E**. Switch to Mark's **Knowledge** tab to compare his documents with Jay's.
+The viewer opens paused with Jay selected. Press **V** to see her sight radius, then **N** to run her first decision. Press **N** again for Mark's decision. Open **Perception** to compare what each can see. Walk Jay up to the garden painting and press **E**. Switch to Mark's **Knowledge** tab to compare his readings with Jay's.
 
-At the far end of the corridor, stand one tile south of a locked door. **U** releases the locks. The overlay still stops at the closed door. **F** opens that door and reveals the passage. **R** restores the office, and the **Memory** tab shows what the selected employee retained.
+Press **T** anywhere to open the remote Overseer keyboard. Select a numbered slot with the arrows or a click, then type or click a letter to submit it. The keyboard advances after a correct placement. For a reset test, submit **V** once to each of slots **0–5**. The new cycle starts immediately. Remote attempts are credited to the Overseer and spend zero agent decisions. Use the **Puzzle** tab to review attempts across the reset.
+
+<details>
+<summary>Overseer solution and ending walkthrough</summary>
+
+From a blank display at slot 0, type **INAGADDADAVIDA**. Close the keyboard with **T**. Select Jay with **1**, walk her to (30, 4), press **F** to open the left door and walk north twice. Select Mark with **2** and repeat at (35, 4) for the right door. Select Stan with **3** and walk him through either open doorway. After the fade, **I** reviews the office, **Enter** starts a fresh experiment and **Esc** quits.
+
+</details>
 
 | Input | Operation |
 | --- | --- |
@@ -40,16 +91,18 @@ At the far end of the corridor, stand one tile south of a locked door. **U** rel
 | I / Inspector button | Collapse or reopen the inspector |
 | Click a tab / [ or ] | Select an inspector tab / cycle tabs |
 | Wheel over the inspector / PgUp, PgDn | Scroll the current tab |
-| Space | Run or pause the simulation clock |
-| N | Pause and finish one decision, including an in-flight move |
+| Space | Run or pause. Pausing cancels pending provider work. Resume retries the same agent. |
+| N | Finish one decision, including an in-flight move or request, then pause |
 | W A S D / right-click a map tile | Walk one tile / request a destination for the selected agent |
-| Q / E / F | Cycle nearby fixtures / inspect / interact |
+| Q / E / F | Cycle nearby fixtures / inspect / interact. F at the terminal opens the Overseer keyboard. |
+| T | Open or close the remote terminal. Left/right or click selects a slot. A, D, G, I, N, V or a letter button submits. Esc also closes it. |
 | V / F3 | Toggle selected agent's visibility / collision outlines |
 | Arrow keys / wheel over map or +, − / Home | Pan / zoom / fit the floor plan |
-| U / R | Release both locks / reset the office |
+| U / R | Overseer lock-release shortcut for door testing / reset the current office cycle with memories retained |
+| I / Enter or R / Esc on completion | Inspect the frozen office / restart from cycle 1 with fresh memories and counters / quit |
 | H / Esc | Show controls / quit |
 
-The inspector uses up to 40% of the window. **Identity**, **Perception**, **Knowledge**, **Memory**, and **Activity** follow the selection. **Perception** includes the structured observation sent to the controller. **Activity** shows its controller, execution state, destination, last request, and last completed result. **Office** contains the Overseer's conversation transcript with actual listeners, the door states, the documents on the floor, and the floor log. Selecting agents, drawing the overlay, and scrolling the inspector are read-only operations.
+The inspector uses up to 40% of the window. **Identity**, **Perception**, **Knowledge**, **Memory**, and **Activity** follow the selection. **Perception** includes the structured observation. **Activity** shows the controller, execution state, destination and last action result. **Office** contains the conversation transcript with actual listeners, doors, documents and floor log. **Puzzle** shows the shared display, faults, placement authors, attempts, cycle records and escapes. **LLM** shows the selected agent's controller, provider, model, request state, last model action, recent errors and usage. The panel scrolls at 640 × 480. Opening an inspector tab never teaches an agent its contents.
 
 ## Simulation architecture
 
@@ -61,15 +114,18 @@ The inspector uses up to 40% of the window. **Identity**, **Perception**, **Know
 | `simulation/memory.py` | Keep each agent's facts, navigation knowledge, and dated memories behind a replaceable storage interface |
 | `simulation/controller.py` | Define the identity, decision input, and action interfaces and implement the deterministic policy |
 | `simulation/scheduler.py` | Run one controller at a time and advance its action on a fixed simulation clock |
+| `simulation/puzzle.py` | Validate slot submissions and project the public terminal display |
+| `llm/settings.py`, `llm/provider.py`, `llm/actions.py`, `llm/controller.py` | Load runtime settings, call the provider, validate proposals and assemble private prompts |
 | `rendering/viewer.py` and `rendering/inspector.py` | Draw the cached floor and live markers, handle Overseer controls, and display private or office-wide records |
+| `rendering/terminal.py` | Display the remote keyboard and submit attributed Overseer attempts |
 
 ### Identity and the controller boundary
 
-Each key in `config/agents.json` identifies a spawn. An identity contains a name, gender, personality summary, tendencies, strengths, weaknesses, and an adaptability statement. These structured fields can supply a future controller's system prompt. Marker colors belong to the renderer.
+Each key in `config/agents.json` identifies a spawn. An identity contains a name, gender, personality summary, tendencies, strengths, weaknesses and an adaptability statement. The Groq controller supplies that employee's identity with the common interaction rules. Marker colors belong to the renderer.
 
 The deterministic policy looks for unread documents, investigates visible objects, reports a discovery when someone is nearby, and explores. Preferred travel distance and company help choose between comparable destinations. Jay starts out inclined to keep her distance. Recent exchanges with a familiar voice can soften that preference. Mark's preference for company and Stan's preference for longer moves leave each agent in charge of its own requests.
 
-A controller implements `decide(context) -> Action`. The engine accepts controllers by agent ID. Each call receives detached data containing that agent's identity, current observation, knowledge, persistent memories, and last result. The following controller waits when its turn comes.
+A controller implements `decide(context)` and returns an action or an awaitable action. The engine accepts controllers by agent ID. Each call receives a detached snapshot of that agent's identity, current observation, knowledge, persistent memories and recent results. The following controller waits when its turn comes.
 
 ```python
 from liminal_loop.simulation.controller import Action, DecisionContext
@@ -94,8 +150,8 @@ Room names come from the agent's own position. Sighted thresholds and doors stay
 | Current observation | Position, room, visible peers and objects, visible and traversable tiles, available adjacent steps, known exits, recent private events | Fresh at decision time and after movement |
 | Recent private events | Own actions, discoveries, witnessed door changes, and speech within earshot | Most recent 24 entries in this cycle |
 | Discovered knowledge | Documents read, clues extracted, rooms visited, object and exit locations, and last observed walkability | Across resets, per agent |
-| Persistent memories | Cycle- and decision-stamped first room visits and document readings | Across resets, per agent |
-| Overseer records | Floor events and conversation with delivery information | Last 512 floor events and every message across cycles |
+| Persistent memories | First room visits, readings, own correct and failed slot-letter discoveries, correct slots explicitly inspected, latest eight heard messages with speaker and time | Across resets, per agent |
+| Overseer records | Floor events, placement attempts and totals, completed or failed terminal cycles, conversation with listeners | Last 512 floor events, latest 128 attempts, cycle summaries and full transcript within this experiment |
 
 A listener receives the speaker and message. Reading the underlying document is a separate action. Reset restores spawns, doors, and puzzle progress, clears active routes and recent events, and starts the decision order with Jay. The in-process `MemoryStore` interface has `load(agent_id)` and `save(agent_id, memory)` methods. A caller can share an `InMemoryStore` between engine instances.
 
@@ -104,8 +160,9 @@ A listener receives the speaker and message. Reading the underlying document is 
 | Request | Resolution |
 | --- | --- |
 | `{"action": "move_to", "target": [7, 11]}` | Plan a shortest route through remembered walkable tiles, using current sightings to update terrain and avoid visible occupants |
-| `{"action": "inspect", "object_id": "letter"}` | Read a visible fixture on the same tile or one cardinal step away |
+| `{"action": "inspect", "object_id": "metal_wings"}` | Read a visible fixture on the same tile or one cardinal step away |
 | `{"action": "interact", "object_id": "left"}` | Operate a reachable door or read a document |
+| `{"action": "interact", "object_id": "hangman_terminal", "input": {"slot": 2, "letter": "G"}}` | Submit a slot and a letter from within reach. Feedback includes the outcome and public display. |
 | `{"action": "speak", "message": "I found a letter."}` | Deliver the message to eligible listeners and record it in the Overseer's transcript |
 | `{"action": "wait"}` | End the decision in place |
 
@@ -113,7 +170,15 @@ Every request returns a `Result` with `ok`, `message`, and a structured `observa
 
 One accepted move can span several tiles. In timed play each clock pulse advances one tile or starts a new action. The next controller runs after the current action finishes and receives a fresh observation. Set `ticks_per_second` in the simulation configuration to adjust the pulse rate. `scheduler.step_decision()` completes one decision without a display or timer. `Engine.advance()` completes a round in sequence. Manual actions can interrupt an active route and leave the next scheduled agent in order.
 
-The existing `Puzzle.on_action` hook records successful inspections and interactions and can return `unlock` or `reset`. The supplied office uses the Overseer's lock release.
+The `Puzzle.on_action` hook still records inspections and interactions. The terminal returns `unlock` on completion and `reset` on the sixth fault. An agent at the display can see correct slots. Explicit inspection retains those visible letters. Each submitter privately remembers their own accepted and rejected pairs. Hearing another employee's claim retains the speaker and words.
+
+### Requests, errors and usage
+
+The scheduler pumps one async request between Pygame frames. Accepted multi-tile routes use one decision. Pausing, resetting, taking manual control or quitting cancels pending work and discards stale proposals. Temporary API failures, timeouts and malformed proposals have bounded retries with backoff. Groq's Retry-After deadline applies across all three agents. Exhausting retries leaves the same employee next in line. Inspect **LLM**, then press **N** to retry once through the scheduler or **Space** to resume.
+
+Requests include compact runs of personally observed floor tiles, the employee's readings and placement discoveries, up to eight heard messages, ten recent autobiographical entries, six environmental events and five action results. Only the engine can apply a proposal. A valid attempt to act on an out-of-reach object produces an ordinary failed in-world action.
+
+Usage counts each request attempt, including retries. The input, output and total token counters use the fields Groq reports, including usage received with an unusable action. A request with missing usage adds zero reported tokens. Model reasoning and raw error bodies stay outside the simulation records.
 
 ## Edit the office in Tiled
 
@@ -121,11 +186,17 @@ Open `src/liminal_loop/assets/maps/office.tmj` directly in Tiled. Its external t
 
 - Paint walkable ground on **Floors**, opaque partitions on **Walls**, and props on **Furniture**. Blank ground lies outside the office.
 - Use the hidden **Collision** layer for solid footprints. A tileset tile can also carry the Boolean property `blocks_sight`. The supplied tall files and bookshelves use it.
-- Use grid-aligned rectangles on **Objects** for `spawn`, `document`, and `passage` markers. Use a single-tile object for each `door`. Tiled anchors tile objects at the bottom left and rectangles at the top left. Spawns and doors need distinct walkable cells.
-- Match spawn names to `config/agents.json`. Match door and document names to `config/objects.json`. A passage marker gives an opening a discoverable ID. Use a name suitable for an agent to see.
+- Use grid-aligned rectangles on **Objects** for `spawn`, `document`, `painting`, `terminal`, `passage` and `exit` markers. Use a single-tile object for each `door`. Tiled anchors tile objects at the bottom left and rectangles at the top left. Spawns, doors and exit thresholds need distinct walkable cells.
+- Match spawn names to `config/agents.json` and interactive fixture names to `config/objects.json`. A passage marker gives an opening a discoverable ID. Each exit marker carries a string property named `door` identifying the adjacent doorway the agent must cross. The terminal ID and controlled doors are in `config/simulation.json`.
 - Edit the hidden **Rooms** object layer to name regions. Use grid-aligned rectangles and repeat a name to cover a bending corridor. Distinct room names must occupy separate tiles. Unlabelled floor displays as “Unassigned.”
 - The loader supports finite orthogonal maps with square tiles, one external unspaced atlas, unflipped tiles, zero layer offsets, and JSON tile arrays.
 
 The map, metadata, and atlas ship in the package. `tools/build_office.py` regenerates the starter assets with Pillow 10.1+ and overwrites those three files. Ordinary Tiled edits need only a save.
 
 The tests run headlessly, including SDL dummy-display checks for the inspector and overlay. If the Tiled CLI is on PATH, an additional test opens and exports the office offscreen and verifies its layers, fixtures, and room regions.
+
+## Verification and limitations
+
+Run `python -m pytest -q` for the full suite. `python -m pytest -q tests/test_terminal.py tests/test_llm.py tests/test_viewer.py` exercises terminal validation, reset and memory isolation, both exits, the fade and restart, mocked Groq transport, retries, cancellation, prompt isolation, redaction and reported usage. Tests use an in-memory HTTP transport and need no credentials.
+
+The deterministic policy is an exploration baseline. The remote keyboard and scripted tests provide repeatable solutions. Live agents choose their own actions and may fail to escape. Groq access, quotas and reported usage depend on the account. A cancelled request may already have reached the provider. Memories, diagnostics and the completion summary live in process for the duration of the experiment.

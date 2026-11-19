@@ -63,8 +63,8 @@ class PerceptionTests(unittest.TestCase):
     def test_unseen_world_changes_are_indistinguishable_to_jay(self):
         other = Engine()
         other.positions["stan"] = self.e.positions["stan"] = (35, 4)
-        other.objects["directory"]["content"] = "PRIVATE OTHER DOCUMENT"
-        other.objects["directory"]["name"] = "HIDDEN FIXTURE"
+        other.objects["metal_wings"]["content"] = "PRIVATE OTHER DOCUMENT"
+        other.objects["metal_wings"]["name"] = "HIDDEN FIXTURE"
         other.unlock()
         other.act("stan", {"action": "speak", "message": "OFFSITE MESSAGE"})
         original, altered = self.e.context("jay"), other.context("jay")
@@ -77,13 +77,13 @@ class PerceptionTests(unittest.TestCase):
                              for o in altered.observation["objects"]))
 
     def test_documents_memories_and_messages_have_separate_lifetimes(self):
-        self.e.positions.update(jay=(5, 11), mark=(6, 11))
-        action = {"action": "inspect", "object_id": "letter"}
+        self.e.positions.update(jay=(9, 9), mark=(9, 10))
+        action = {"action": "inspect", "object_id": "eden_painting"}
         info = self.e.act("jay", action).observation
         self.e.act("jay", {"action": "speak", "message": "I found a letter."})
         jay, mark = self.e.context("jay"), self.e.context("mark")
-        self.assertEqual(jay.knowledge["documents"]["letter"], info["content"])
-        self.assertEqual(jay.knowledge["clues"]["letter"], info["clue"])
+        self.assertEqual(jay.knowledge["documents"]["eden_painting"], info["content"])
+        self.assertEqual(jay.knowledge["clues"]["eden_painting"], info["clue"])
         self.assertEqual(mark.knowledge["documents"], {})
         self.assertEqual(mark.knowledge["clues"], {})
         self.assertNotIn(info["content"], json.dumps(asdict(mark)))
@@ -116,8 +116,8 @@ class PerceptionTests(unittest.TestCase):
         self.assertEqual(self.e.observe("mark")["known_exits"], {})
 
     def test_controller_snapshot_mutation_cannot_change_the_world_or_memory(self):
-        self.e.positions["jay"] = (5, 11)
-        self.e.act("jay", {"action": "inspect", "object_id": "letter"})
+        self.e.positions["jay"] = (9, 9)
+        self.e.act("jay", {"action": "inspect", "object_id": "eden_painting"})
         ctx = self.e.context("jay")
         original = deepcopy(ctx)
         ctx.identity["personality"]["strengths"].clear()

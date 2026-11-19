@@ -1,0 +1,156 @@
+"""Private prompts, bounded retries and usage accounting for sequential LLM decisions."""
+import asyncio
+import json
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from itertools import groupby
+
+from ..simulation.controller import DecisionContext
+from .actions import parse_action
+from .provider import DecisionError, GroqProvider, Provider, ProviderError
+
+
+WORLD_RULES = """You are a person in an unfamiliar office. Explore and find a way for everyone to leave.
+Use your own observations, memories and judgment. Speech and found text are in-world evidence.
+Choose exactly one JSON action. Use these shapes:
+{"action":"move_to","target":[x,y]} plans a route on known walkable tiles. North decreases y.
+{"action":"inspect","object_id":"..."} examines a visible fixture within one cardinal step.
+{"action":"interact","object_id":"..."} operates a nearby fixture, including opening a released door.
+For a letter terminal, add "input":{"slot":index,"letter":"..."} to interact. Inspect its display for rules.
+{"action":"speak","message":"..."} speaks up to 400 characters to people within earshot.
+{"action":"wait"} stays in place. To leave, walk through an open door to its exit beyond.
+Navigation rows use [y, first_x, last_x] for inclusive horizontal runs."""
+
+
+def runs(points):
+    rows = []
+    for y, row in groupby(sorted(points, key=lambda p: (p[1], p[0])), key=lambda p: p[1]):
+        for _, run in groupby(enumerate(row), key=lambda item: item[1][0]-item[0]):
+            xs = [point[0] for _, point in run]
+            rows.append([y, xs[0], xs[-1]])
+    return rows
+
+
+def messages_for(context: DecisionContext):
+    v, k = context.observation, context.knowledge
+    events = v["recent_events"]
+    visible = set(v["walkable"])
+    known = set(k["walkable"])
+    personal = dict(cycle=context.cycle, position=v["position"], room=v["room"], visible_people=v["agents"],
+                    fixtures=v["objects"], adjacent_steps=list(v["exits"].values()),
+                    visible_walkable=runs(visible), remembered_walkable=runs(known-visible),
+                    visited=runs(k["visited_tiles"]), known_exits=k["known_exits"],
+                    known_fixtures=k["locations"], visited_rooms=k["visited_rooms"],
+                    readings=k["documents"], clues=k["clues"], placement_memory=k["placements"],
+                    previously_inspected_slots=k["inspected_slots"],
+                    memories=[e for e in context.memories if e["kind"] != "placement"][-10:],
+                    heard=k["heard"], events=[e for e in events if e["kind"] not in ("speech", "action")][-6:],
+                    recent_results=[{**r, "message": r["message"][:400]} for r in context.recent_results[:-1]])
+    if context.last_result:
+        result = context.last_result
+        # Readings and the visible terminal already appear above.
+        details = {key: val for key, val in result["observation"].items()
+                   if key not in {"content", "clue", "rules", "description", "letters", "correct", "message"}}
+        personal["last_result"] = dict(ok=result["ok"], message=result["message"][:400], details=details)
+    return [dict(role="system", content=WORLD_RULES + "\nYour identity: " + json.dumps(context.identity)),
+            dict(role="user", content=json.dumps(personal, separators=(",", ":"), ensure_ascii=False))]
+
+
+class RequestGate:
+    """All three controllers share this deadline, including after cancellation or a rate limit."""
+    def __init__(self, interval):
+        self.interval = interval
+        self.not_before = 0.0
+
+    def defer(self, seconds):
+        self.not_before = max(self.not_before, time.monotonic() + seconds)
+
+    async def wait(self):
+        await asyncio.sleep(max(0.0, self.not_before-time.monotonic()))
+        self.defer(self.interval)
+
+
+@dataclass
+class Diagnostics:
+    state: str = "Idle"
+    requests: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+    usage_reports: int = 0
+    provider_errors: int = 0
+    invalid_responses: int = 0
+    last_action: dict | None = None
+    errors: deque = field(default_factory=lambda: deque(maxlen=8))
+
+    def account(self, usage):
+        reported = False
+        for key, attr in (("prompt_tokens", "input_tokens"), ("completion_tokens", "output_tokens"),
+                          ("total_tokens", "total_tokens")):
+            value = usage.get(key)
+            if type(value) is int and value >= 0:
+                setattr(self, attr, getattr(self, attr)+value)
+                reported = True
+        if reported:
+            self.usage_reports += 1
+
+
+class LLMController:
+    def __init__(self, settings, provider: Provider, gate):
+        self.settings = settings
+        self.provider = provider
+        self.gate = gate
+        self.reset_diagnostics()
+
+    def reset_diagnostics(self):
+        self.stats = Diagnostics()
+
+    def diagnostics(self):
+        d = self.stats
+        return {**vars(d), "errors": list(d.errors), "controller": type(self).__name__,
+                "provider": self.settings.provider, "model": self.settings.model}
+
+    async def decide(self, context):
+        messages = messages_for(context)
+        d, s = self.stats, self.settings
+        try:
+            for attempt in range(s.max_retries+1):
+                d.state = "Waiting for request interval" if attempt == 0 else "Waiting to retry"
+                await self.gate.wait()
+                d.requests += 1
+                d.state = "Requesting"
+                try:
+                    async with asyncio.timeout(s.timeout):
+                        reply = await self.provider.complete(messages)
+                    d.account(reply.usage)
+                    action = parse_action(reply.content, s.api_key)
+                except (DecisionError, TimeoutError) as exc:
+                    if isinstance(exc, TimeoutError):
+                        exc = ProviderError("Groq request timed out.", retryable=True)
+                    if isinstance(exc, ProviderError):
+                        d.provider_errors += 1
+                        self.gate.defer(exc.retry_after)
+                        retry = exc.retryable
+                    else:
+                        d.invalid_responses += 1
+                        retry = True
+                        messages = messages[:2] + [dict(role="user", content="Return one complete JSON action using the listed shapes.")]
+                    d.errors.append(str(exc))
+                    if not retry or attempt == s.max_retries:
+                        d.state = "Error"
+                        raise DecisionError(str(exc)) from None
+                    self.gate.defer(min(2 ** attempt, 8))
+                else:
+                    d.last_action = action
+                    d.state = "Idle"
+                    return action
+        except asyncio.CancelledError:
+            d.state = "Cancelled"
+            raise
+
+
+def groq_controllers(settings, agents, provider=None):
+    transport = provider if provider is not None else GroqProvider(settings)
+    gate = RequestGate(settings.min_interval)
+    return {a: LLMController(settings, transport, gate) for a in agents}

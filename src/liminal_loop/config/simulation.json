@@ -3,5 +3,5 @@
   "vision_radius": 7,
   "hearing_radius": 5,
   "ticks_per_second": 3,
-  "puzzle": {"id": "counterparts", "doors": ["left", "right"]}
+  "puzzle": {"id": "hangman_terminal", "doors": ["left", "right"]}
 }

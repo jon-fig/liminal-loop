@@ -1,4 +1,4 @@
-"""Read-only Overseer inspection. Only the Office tab combines multiple agents' data."""
+"""Read-only agent records and Overseer diagnostics."""
 import json
 from dataclasses import asdict
 from functools import lru_cache
@@ -11,7 +11,7 @@ DIM = "#abc0b7"
 ACCENT = "#e9c483"
 RULE = "#405451"
 SELECTED = "#3c5551"
-TABS = ("Identity", "Perception", "Knowledge", "Memory", "Activity", "Office")
+TABS = ("Identity", "Perception", "Knowledge", "Memory", "Activity", "Office", "Puzzle", "LLM")
 
 
 def display_name(identifier):
@@ -24,6 +24,9 @@ def event_text(event):
         return prefix + "Entered " + display_name(event["room"])
     if event["kind"] == "read_document":
         return prefix + "Read " + event["object_id"]
+    if event["kind"] == "placement":
+        outcome = "accepted" if event["correct"] else "rejected"
+        return prefix + f'Slot {event["slot"]} {outcome} {event["letter"]}'
     if event["kind"] == "speech":
         return prefix + f'{event["speaker"].capitalize()} said “{event["message"]}”'
     return prefix + str(event["message"])
@@ -58,6 +61,9 @@ def sections(engine, agent, view, tab):
         return [
             ("Discovered documents", [f"{key} — {content}" for key, content in memory.documents.items()]),
             ("Known clues", [f"{key} — {clue}" for key, clue in memory.clues.items()]),
+            ("Own terminal discoveries", [f'{s} · {l} · {"accepted" if ok else "rejected"}'
+                                            for (s, l), ok in memory.placements.items()]),
+            ("Slots seen on inspection", [f'{s} · {l}' for s, l in memory.inspected_slots.items()]),
             ("Visited rooms", [display_name(room) for room in memory.visited_rooms]),
             ("Discovered objects", [f"{key}  ·  {pos}" for key, pos in memory.locations.items()]),
             ("Navigation", [f"{len(memory.visited_tiles)} tiles visited · {len(memory.walkable)} remembered as walkable"]),
@@ -66,15 +72,42 @@ def sections(engine, agent, view, tab):
         return [
             ("Memories retained across resets", [event_text(event) for event in reversed(memory.entries)]),
             ("Recent events this cycle", [event_text(event) for event in reversed(engine.recent[agent])]),
+            ("Remembered speech", [event_text(dict(kind="speech", **event)) for event in reversed(memory.heard)]),
         ]
     if tab == "Activity":
         return [
             ("Controller", [type(engine.controllers[agent]).__name__]),
             ("State", [activity.state]),
-            ("Next scheduled agent", [engine.scheduler.next_agent.capitalize()]),
+            ("Next scheduled agent", [(engine.scheduler.next_agent or "None").capitalize()]),
             ("Current destination", [str(activity.destination)] if activity.destination else []),
             ("Last requested action", [json.dumps(activity.last_action)] if activity.last_action else []),
             ("Last completed result", [json.dumps(asdict(activity.last_result))] if activity.last_result else []),
+        ]
+    if tab == "Puzzle":
+        p = engine.puzzle.public()
+        return [
+            ("Hangman Terminal", [p["pattern"], f'{p["status"].title()} · {p["mistakes_remaining"]} mistakes left',
+                                  "T opens the Overseer keyboard."]),
+            ("Exit doors", [f'{k.title()} · {state.value}' for k, state in engine.doors.items()]),
+            ("Escaped", [f'{a.title()} · {r["exit"]} · cycle {r["cycle"]}, decision {r["decision"]}'
+                         for a, r in engine.escaped.items()]),
+            ("Correct slots", [f'{s} · {p["correct"][s]} · {a.title()}' for s, a in sorted(engine.placed_by.items())]),
+            ("Recent attempts", [f'C{t["cycle"]} · {t["actor"].title()} · slot {t.get("slot", "–")} '
+                                 f'{t.get("letter", "")} · {t["outcome"]}' for t in reversed(engine.attempts)]),
+            ("Cycle records", [f'C{c["cycle"]} · {c["status"]} · {c["pattern"]}' for c in reversed(engine.cycle_history)]),
+        ]
+    if tab == "LLM":
+        d = engine.scheduler.diagnostics(agent)
+        return [
+            ("Controller", [d["controller"], f'{d.get("provider", "Local")} · {d.get("model", "Deterministic")}']),
+            ("Request state", [d["state"]]),
+            ("Requests and reported tokens", [f'{d.get("requests", 0)} requests · {d.get("usage_reports", 0)} usage reports',
+                                             f'{d.get("input_tokens", 0)} input · {d.get("output_tokens", 0)} output',
+                                             f'{d.get("total_tokens", 0)} total']),
+            ("Last model action", [json.dumps(d["last_action"])] if d.get("last_action") else []),
+            ("Provider errors", [str(d.get("provider_errors", 0))]),
+            ("Invalid responses", [str(d.get("invalid_responses", 0))]),
+            ("Recent errors", list(reversed(d.get("errors", [])))),
         ]
     conversation = []
     for event in reversed(engine.conversation):
@@ -160,7 +193,8 @@ class Inspector:
         for i, box in enumerate(self.buttons(rect, len(TABS), 59, 3)):
             button(box, TABS[i], i == self.tab, INK)
 
-        body = pg.Rect(rect.x+12, rect.y+122, max(1, rect.w-24), max(1, rect.h-132))
+        body_top = 69 + 26*((len(TABS)+2)//3)
+        body = pg.Rect(rect.x+12, rect.y+body_top, max(1, rect.w-24), max(1, rect.h-body_top-10))
         screen.set_clip(body)
         lines = []
         for title, values in sections(engine, agent, view, TABS[self.tab]):

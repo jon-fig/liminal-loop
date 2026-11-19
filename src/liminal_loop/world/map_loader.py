@@ -10,6 +10,7 @@ class Fixture:
     id: str
     kind: str
     pos: Point
+    door: str | None = None
 
 @dataclass
 class OfficeMap:
@@ -87,10 +88,11 @@ def load_map(path: Path) -> OfficeMap:
             for obj in layer["objects"]:
                 x, y = obj["x"], obj["y"] - (size if "gid" in obj else 0)
                 key, kind = obj["name"], obj.get("class") or obj["type"]
-                if (not key or key in fixtures or kind not in {"spawn","door","document","passage"}
+                if (not key or key in fixtures or kind not in {"spawn","door","document","passage","painting","terminal","exit"}
                     or x % size or y % size or not (0 <= x < w*size and 0 <= y < h*size)):
                     raise ValueError(f"Invalid object {key!r}")
-                fixtures[key] = Fixture(key, kind, (int(x//size), int(y//size)))
+                door = next((p["value"] for p in obj.get("properties", []) if p["name"] == "door"), None)
+                fixtures[key] = Fixture(key, kind, (int(x//size), int(y//size)), door)
     if not {"Floors","Walls","Furniture","Collision"} <= layers.keys():
         raise ValueError("Missing required tile layer")
     atlas = ts_path.parent / ts["image"]
@@ -109,7 +111,13 @@ def load_map(path: Path) -> OfficeMap:
         raise ValueError("Tileset is missing a door state graphic")
     board = OfficeMap(w, h, size, layers, fixtures, atlas, ts["columns"], graphics,
                       rooms, sight_blockers)
-    starts = [f.pos for f in fixtures.values() if f.kind in {"door","spawn"}]
+    starts = [f.pos for f in fixtures.values() if f.kind in {"door","spawn","exit"}]
     if len(set(starts)) != len(starts) or not all(map(board.floor,starts)):
-        raise ValueError("Doorways and spawns require distinct walkable tiles")
+        raise ValueError("Doorways, exits and spawns require distinct walkable tiles")
+    for f in fixtures.values():
+        if f.kind == "exit":
+            door = fixtures.get(f.door)
+            if (door is None or door.kind != "door"
+                    or sum(abs(a-b) for a, b in zip(f.pos, door.pos)) != 1):
+                raise ValueError(f"Exit {f.id} needs an adjacent door")
     return board

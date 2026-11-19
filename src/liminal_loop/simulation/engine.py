@@ -2,15 +2,16 @@
 import json
 from collections import deque
 from copy import deepcopy
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path
 
 from ..world.grid import shortest_path
 from ..world.map_loader import Point, load_map
 from . import perception
-from .controller import Controller, DecisionContext, DeterministicController, Identity
+from .controller import Controller, DecisionContext, DeterministicController, Identity, Result
 from .memory import AgentMemory, InMemoryStore, MemoryStore
+from .puzzle import Puzzle
 from .scheduler import DecisionScheduler
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,13 +21,6 @@ class Door(StrEnum):
     LOCKED = "LOCKED"
     CLOSED = "CLOSED"
     OPEN = "OPEN"
-
-
-@dataclass
-class Result:
-    ok: bool
-    message: str
-    observation: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -44,18 +38,6 @@ class Movement:
     steps: deque[Point]
 
 
-class Puzzle:
-    """Override on_action to return 'unlock' or 'reset' when a condition fires."""
-    def __init__(self, config):
-        self.config = config
-        self.signals = set()
-
-    def on_action(self, agent, action, result):
-        if result.ok and action["action"] in {"inspect", "interact"}:
-            self.signals.add((agent, action["action"], action["object_id"]))
-        return None
-
-
 class Engine:
     def __init__(self, root=ROOT, puzzle_type=Puzzle, *,
                  controllers: dict[str, Controller] | None = None, memory_store: MemoryStore | None = None):
@@ -68,21 +50,50 @@ class Engine:
         fixtures = self.map.fixtures
         if {k for k, v in fixtures.items() if v.kind == "spawn"} != self.profiles.keys():
             raise ValueError("Spawn names must match agent profiles")
-        if {k for k, v in fixtures.items() if v.kind in {"document", "door"}} != self.objects.keys():
+        if {k for k, v in fixtures.items() if v.kind in {"document", "painting", "terminal", "door"}} != self.objects.keys():
             raise ValueError("Object names must match metadata")
         self.door_at = {v.pos: k for k, v in fixtures.items() if v.kind == "door"}
-        if not set(self.config["puzzle"]["doors"]) <= set(self.door_at.values()):
-            raise ValueError("Unknown puzzle door")
+        self.exit_at = {f.pos: f.door for f in fixtures.values() if f.kind == "exit"}
+        if (set(self.config["puzzle"]["doors"]) != set(self.exit_at.values())
+                or {f.id for f in fixtures.values() if f.kind == "terminal"} != {self.config["puzzle"]["id"]}):
+            raise ValueError("Puzzle needs its terminal and an exit threshold for each door")
         self.store = InMemoryStore() if memory_store is None else memory_store
         self.memory = {a: self.store.load(a) or AgentMemory() for a in self.profiles}
         self.controllers = {a: DeterministicController() for a in self.profiles}
         self.controllers.update(controllers or {})
-        self.events = deque(maxlen=512)
-        self.conversation = []
-        self.tick = self.cycle = 0
         self.puzzle_type = puzzle_type
         self.scheduler = DecisionScheduler(self)
+        self._start_experiment()
+
+    def _start_experiment(self):
+        self.events = deque(maxlen=512)
+        self.conversation = []
+        self.attempts = deque(maxlen=128)
+        self.cycle_history = []
+        self.placement_totals = {"correct": 0, "incorrect": 0}
+        self.tick = self.cycle = 0
+        self.escaped = {}
         self.reset()
+
+    def restart_experiment(self):
+        self.scheduler.pause()
+        for agent, controller in self.controllers.items():
+            self.memory[agent] = AgentMemory()
+            self.store.save(agent, self.memory[agent])
+            if hasattr(controller, "reset_diagnostics"):
+                controller.reset_diagnostics()
+        self._start_experiment()
+
+    @property
+    def complete(self):
+        return len(self.escaped) == len(self.profiles)
+
+    def summary(self):
+        diagnostics = {a: self.scheduler.diagnostics(a) for a in self.profiles}
+        usage = {k: sum(d.get(k, 0) for d in diagnostics.values())
+                 for k in ("requests", "usage_reports", "input_tokens", "output_tokens", "total_tokens", "provider_errors")}
+        return dict(cycle=self.cycle, tick=self.tick, complete=self.complete, escaped=deepcopy(self.escaped),
+                    placements=dict(self.placement_totals), llm=usage, agents=diagnostics)
 
     @property
     def notes(self):
@@ -92,12 +103,18 @@ class Engine:
         self.events.append(dict(tick=self.tick, cycle=self.cycle, agent=agent, event=event, **data))
 
     def reset(self):
+        if self.complete:
+            return
         self.cycle += 1
         self.positions = {a: self.map.fixtures[a].pos for a in self.profiles}
         self.doors = {k: Door(self.objects[k]["initial_state"]) for k in self.door_at.values()}
         self.puzzle = self.puzzle_type(self.config["puzzle"])
+        self.placed_by = {}
+        self.escaped = {}
+        self.departure_views = {}
         self.movement: Movement | None = None
         self.recent = {a: deque(maxlen=24) for a in self.profiles}
+        self.recent_results = {a: deque(maxlen=5) for a in self.profiles}
         self.activity = {a: Activity() for a in self.profiles}
         self.scheduler.restart()
         self._sense_all()
@@ -121,15 +138,22 @@ class Engine:
         return p in self.door_at and self.doors[self.door_at[p]] != Door.OPEN
 
     def passable(self, p):
-        return self.map.floor(p) and not self.blocked_door(p) and p not in self.positions.values()
+        return self.map.floor(p) and not self.blocked_door(p) and not self.occupied(p)
+
+    def occupied(self, p):
+        return any(pos == p and agent not in self.escaped for agent, pos in self.positions.items())
 
     def opaque(self, p):
         return self.map.opaque(p) or self.blocked_door(p)
 
     def visible(self, agent):
+        if agent in self.escaped:
+            return set(self.departure_views[agent]["tiles"])
         return perception.visible_tiles(self, agent)
 
     def observe(self, agent):
+        if agent in self.escaped:
+            return deepcopy(self.departure_views[agent])
         return perception.observe(self, agent)
 
     def _event(self, agent, **data):
@@ -147,30 +171,32 @@ class Engine:
 
     def _sense_all(self):
         # Sample at world changes, including intermediate tiles, independent of the viewer.
-        views = {agent: self.observe(agent) for agent in self.profiles}
+        views = {agent: self.observe(agent) for agent in self.profiles if agent not in self.escaped}
         for agent, view in views.items():
             self._learn(agent, view)
         return views
 
     def context(self, agent):
         view = self.observe(agent)
-        self._learn(agent, view)
+        if agent not in self.escaped:
+            self._learn(agent, view)
         view["recent_events"] = deepcopy(list(self.recent[agent]))
         profile = self.profiles[agent]
         identity = Identity(id=agent, name=profile["name"], gender=profile["gender"],
                             personality=deepcopy(profile["personality"]), preferences=deepcopy(profile["preferences"]))
         previous = self.activity[agent].last_result
         return DecisionContext(identity, view, self.memory[agent].knowledge(),
-                               deepcopy(self.memory[agent].entries), asdict(previous) if previous else None)
+                               deepcopy(self.memory[agent].entries), asdict(previous) if previous else None,
+                               deepcopy(list(self.recent_results[agent])), self.cycle)
 
     def advance(self, manual=None):
         """Run a round of sequential decisions. A puzzle reset ends the round early."""
         cycle = self.cycle
         results = {}
-        for _ in self.profiles:
+        for _ in range(len(self.profiles) - len(self.escaped)):
             actor, result = self.scheduler.step_decision(manual)
             results[actor] = result
-            if self.cycle != cycle:
+            if self.cycle != cycle or self.complete or self.scheduler.error:
                 break
         return results
 
@@ -178,6 +204,8 @@ class Engine:
         """Run one submitted action to completion, using the same path as timed play."""
         if self.movement:
             return Result(False, "Movement in progress")
+        if isinstance(agent, str) and agent in self.profiles and agent not in self.escaped:
+            self.scheduler.cancel_request()
         result = self.start_action(agent, action)
         while self.movement:
             result = self.continue_move()
@@ -186,6 +214,8 @@ class Engine:
     def start_action(self, agent, action):
         if not isinstance(agent, str) or agent not in self.profiles or not isinstance(action, dict):
             return Result(False, "Invalid actor or action")
+        if agent in self.escaped:
+            return Result(False, "Already escaped")
         if self.movement:
             return Result(False, "Movement in progress")
         self.tick += 1
@@ -225,6 +255,21 @@ class Engine:
         move.steps.popleft()
         self.positions[agent] = step
         after = self._sense_all()[agent]
+        door = self.exit_at.get(step)
+        if door and self.door_at.get(before["position"]) == door and self.doors[door] == Door.OPEN:
+            self.escaped[agent] = dict(exit=door, cycle=self.cycle, decision=self.tick)
+            self.departure_views[agent] = after
+            message = f"Escaped through the {door} door."
+            for witness in self.profiles:
+                if witness not in self.escaped and step in self.visible(witness):
+                    self._event(witness, kind="escape", message=f"{agent.title()} left through the {door} door.")
+            result = self._end_move(message, arrived=step == move.target, escape=self.escaped[agent])
+            self.departure_views[agent]["recent_events"] = deepcopy(list(self.recent[agent]))
+            self.activity[agent].state = "Escaped"
+            if self.complete:
+                self.scheduler.pause()
+                self.log(None, "Cycle complete")
+            return result
         if step == move.target:
             return self._end_move("Arrived", arrived=True)
         if after["room"] != before["room"]:
@@ -242,11 +287,13 @@ class Engine:
     def interrupt_move(self, reason):
         return self._end_move(reason, arrived=False)
 
-    def _end_move(self, reason, arrived):
+    def _end_move(self, reason, arrived, escape=None):
         move = self.movement
         self.movement = None
         data = dict(position=self.positions[move.agent], target=move.target, arrived=arrived,
                     status="arrived" if arrived else "interrupted")
+        if escape:
+            data.update(status="escaped", **escape)
         return self._finish(move.agent, Result(True, reason, data))
 
     def _finish(self, agent, result):
@@ -255,15 +302,59 @@ class Engine:
         activity.last_result = deepcopy(result)
         activity.destination = None
         activity.state = "Awaiting decision"
+        self.recent_results[agent].append(dict(action=action.get("action"), ok=result.ok, message=result.message))
         if action.get("action") != "wait":
             self.log(agent, result.message, action=deepcopy(action), ok=result.ok)
             if action.get("action") != "speak" or not result.ok:
                 self._event(agent, kind="action", action=action.get("action"), message=result.message, ok=result.ok)
-        effect = self.puzzle.on_action(agent, action, result)
+        self._puzzle_effect(agent, action, result)
+        return result
+
+    def _puzzle_effect(self, actor, action, result):
+        effect = self.puzzle.on_action(actor, action, result)
+        if effect and self.puzzle.status in ("failed", "solved"):
+            self.cycle_history.append(dict(cycle=self.cycle, decision=self.tick, status=self.puzzle.status,
+                                           pattern=self.puzzle.public()["pattern"], placed_by=dict(self.placed_by),
+                                           wrong=sorted(self.puzzle.wrong)))
+            self.log(actor, f"Terminal {self.puzzle.status}")
         if effect == "unlock":
             self.unlock()
+            terminal = self.map.fixtures[self.puzzle.config["id"]]
+            for agent in self.profiles.keys() - self.escaped.keys():
+                if terminal.pos in self.visible(agent):
+                    self._event(agent, kind="terminal", message="The terminal chimes. Both exit locks release.")
         elif effect == "reset":
             self.reset()
+
+    def _place(self, actor, data):
+        outcome, message = self.puzzle.place(data)
+        feedback = dict(outcome=outcome, **self.puzzle.public())
+        attempt = dict(actor=actor, cycle=self.cycle, decision=self.tick, outcome=outcome)
+        if outcome != "invalid":
+            slot, letter = data["slot"], data["letter"]
+            attempt.update(slot=slot, letter=letter)
+            feedback.update(slot=slot, letter=letter)
+            if outcome in ("incorrect", "correct", "repeat") and actor in self.memory:
+                self.memory[actor].remember_placement(slot, letter, outcome == "correct", self.tick, self.cycle)
+                self.store.save(actor, self.memory[actor])
+            if outcome in self.placement_totals:
+                self.placement_totals[outcome] += 1
+            if outcome == "correct":
+                self.placed_by[slot] = actor
+        self.attempts.append(attempt)
+        return Result(outcome == "correct", message, feedback)
+
+    def overseer_place(self, slot, letter):
+        """Remote test panel. Shares validation, never impersonates an agent or spends its turn."""
+        if self.complete:
+            return Result(False, "Experiment complete")
+        self.scheduler.pause()
+        if self.movement:
+            self.interrupt_move("Overseer took control")
+        result = self._place("overseer", dict(slot=slot, letter=letter))
+        action = dict(action="interact", object_id=self.puzzle.config["id"])
+        self.log("overseer", result.message)
+        self._puzzle_effect("overseer", action, result)
         return result
 
     def _apply(self, agent, action, view):
@@ -275,12 +366,21 @@ class Engine:
                 return Result(False, "Nothing within reach")
             source = self.objects[key]
             info = dict(id=key, name=source["name"], description=source["description"])
-            if key in self.doors:
+            if obj["kind"] == "terminal":
+                if verb == "interact":
+                    data = action["input"] if action.keys() == {"action", "object_id", "input"} else None
+                    return self._place(agent, data)
+                info.update(self.puzzle.public())
+                self.memory[agent].inspected_slots.update(info["correct"])
+                self.store.save(agent, self.memory[agent])
+            elif "input" in action:
+                return Result(False, "This fixture does not accept letter input.")
+            elif key in self.doors:
                 state = self.doors[key]
                 if verb == "interact":
                     if state == Door.LOCKED:
                         return Result(False, "Door is locked", dict(id=key, state=state.value))
-                    if self.map.fixtures[key].pos in self.positions.values():
+                    if self.occupied(self.map.fixtures[key].pos):
                         return Result(False, "Doorway occupied")
                     self._set_door(key, Door.CLOSED if state == Door.OPEN else Door.OPEN)
                 info["state"] = self.doors[key].value
@@ -294,10 +394,13 @@ class Engine:
         if verb == "speak" and isinstance(action.get("message"), str) and action["message"].strip():
             message = action["message"].strip()
             event = dict(kind="speech", speaker=agent, message=message, tick=self.tick, cycle=self.cycle)
-            heard = [a for a in self.profiles if a != agent and perception.can_hear(self, a, agent)]
+            heard = [a for a in self.profiles if a != agent and a not in self.escaped and perception.can_hear(self, a, agent)]
             self.conversation.append(dict(**event, listeners=heard))
             for a in [agent, *heard]:
                 self.recent[a].append(event.copy())
+            for a in heard:
+                self.memory[a].hear(event)
+                self.store.save(a, self.memory[a])
             return Result(True, message, dict(message=message))
         if verb == "wait":
             return Result(True, "Waiting")

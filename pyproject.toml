@@ -5,10 +5,10 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "liminal-loop"
 version = "0.1.0"
-description = "A deterministic multi-agent simulation in the Registry Annex"
+description = "A cooperative multi-agent escape experiment in the Registry Annex"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["pygame>=2.5,<3"]
+dependencies = ["pygame>=2.5,<3", "python-dotenv>=1,<2", "httpx>=0.27,<1", "jsonschema>=4.18,<5"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
