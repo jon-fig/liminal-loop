@@ -1,0 +1,123 @@
+{
+  "type": "tileset",
+  "version": "1.10",
+  "tiledversion": "1.10.2",
+  "name": "Registry",
+  "tilewidth": 32,
+  "tileheight": 32,
+  "tilecount": 24,
+  "columns": 8,
+  "spacing": 0,
+  "margin": 0,
+  "image": "office.png",
+  "imagewidth": 256,
+  "imageheight": 96,
+  "tiles": [
+    {
+      "id": 0,
+      "type": "carpet"
+    },
+    {
+      "id": 1,
+      "type": "carpet2"
+    },
+    {
+      "id": 2,
+      "type": "hall"
+    },
+    {
+      "id": 3,
+      "type": "terrazzo"
+    },
+    {
+      "id": 4,
+      "type": "wall"
+    },
+    {
+      "id": 5,
+      "type": "light"
+    },
+    {
+      "id": 6,
+      "type": "board"
+    },
+    {
+      "id": 7,
+      "type": "sign"
+    },
+    {
+      "id": 8,
+      "type": "desk"
+    },
+    {
+      "id": 9,
+      "type": "letter"
+    },
+    {
+      "id": 10,
+      "type": "chair"
+    },
+    {
+      "id": 11,
+      "type": "file",
+      "properties": [
+        {
+          "name": "blocks_sight",
+          "type": "bool",
+          "value": true
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "printer"
+    },
+    {
+      "id": 13,
+      "type": "books",
+      "properties": [
+        {
+          "name": "blocks_sight",
+          "type": "bool",
+          "value": true
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "plant"
+    },
+    {
+      "id": 15,
+      "type": "bin"
+    },
+    {
+      "id": 16,
+      "type": "door_locked"
+    },
+    {
+      "id": 17,
+      "type": "door_closed"
+    },
+    {
+      "id": 18,
+      "type": "door_open"
+    },
+    {
+      "id": 19,
+      "type": "collision"
+    },
+    {
+      "id": 20,
+      "type": "partition"
+    },
+    {
+      "id": 21,
+      "type": "bench"
+    },
+    {
+      "id": 22,
+      "type": "runner"
+    }
+  ]
+}

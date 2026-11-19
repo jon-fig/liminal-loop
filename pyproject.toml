@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "liminal-loop"
+version = "0.1.0"
+description = "A deterministic multi-agent simulation in the Registry Annex"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["pygame>=2.5,<3"]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+liminal-loop = "liminal_loop.main:main"
+
+[tool.setuptools.package-data]
+liminal_loop = ["assets/maps/*.tmj", "assets/tilesets/*", "config/*.json"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

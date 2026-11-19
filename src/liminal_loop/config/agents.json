@@ -1,0 +1,41 @@
+{
+  "jay": {
+    "name": "Jay",
+    "gender": "Female",
+    "color": "#f3ba73",
+    "personality": {
+      "summary": "Reserved, shy, socially awkward, observant, independent, and initially distrustful.",
+      "tendencies": ["Investigates independently", "Hesitates to trust unfamiliar people", "Waits for evidence before sharing uncertain conclusions"],
+      "strengths": ["Careful observation", "Independent reasoning", "Attention to inconsistencies"],
+      "weaknesses": ["Difficulty delegating", "Reluctance to ask for help", "Skepticism about others' intentions"],
+      "adaptability": "Trust and cooperation can grow through experience with the others."
+    },
+    "preferences": {"travel_distance": 3, "company": -1}
+  },
+  "mark": {
+    "name": "Mark",
+    "gender": "Male",
+    "color": "#72c8cb",
+    "personality": {
+      "summary": "Accommodating, dutiful, patient, loyal, considerate, and cooperative.",
+      "tendencies": ["Mediates disagreements", "Listens to others", "Prefers collective solutions"],
+      "strengths": ["Patience", "Reliability", "Cooperation", "Conflict resolution"],
+      "weaknesses": ["Excessive deference", "Difficulty challenging confident personalities", "Reluctance to make unpopular decisions"],
+      "adaptability": "Exercises independent judgment and can disagree when his observations warrant it."
+    },
+    "preferences": {"travel_distance": 4, "company": 1}
+  },
+  "stan": {
+    "name": "Stan",
+    "gender": "Male",
+    "color": "#d89bbd",
+    "personality": {
+      "summary": "Confident, charismatic, composed, persuasive, quietly authoritative, cynical, and skeptical.",
+      "tendencies": ["Takes initiative", "Proposes plans", "Questions assumptions", "Tries to influence group decisions"],
+      "strengths": ["Leadership", "Decisiveness", "Persuasion", "Initiative"],
+      "weaknesses": ["Overconfidence", "Dismissiveness", "Poorer judgment under prolonged frustration"],
+      "adaptability": "Can revise a plan. Others may accept, reject, or challenge his suggestions."
+    },
+    "preferences": {"travel_distance": 6, "company": 0}
+  }
+}

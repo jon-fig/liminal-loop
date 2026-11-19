@@ -1,0 +1,294 @@
+"""Pygame Overseer console. Rendering reads state and input submits commands."""
+from functools import lru_cache
+from math import floor
+
+import pygame as pg
+
+from .inspector import ACCENT, DIM, INK, PANEL, RULE, TABS, Inspector, display_name, wrapped
+
+BG = "#172425"
+
+
+class Viewer:
+    def __init__(self, engine):
+        self.e = engine
+        desktop = pg.display.get_desktop_sizes()[0]
+        self.screen = pg.display.set_mode((min(1200, desktop[0]), min(734, desktop[1])), pg.RESIZABLE)
+        pg.display.set_caption("Liminal Loop | Registry Annex")
+        self.font = pg.font.Font(None, 21)
+        self.small = pg.font.Font(None, 18)
+        self.title = pg.font.Font(None, 32)
+        self.inspector = Inspector(self.font, self.small)
+        self.atlas = pg.image.load(engine.map.atlas).convert_alpha()
+        m = engine.map
+        self.static = pg.Surface((m.width*m.size, m.height*m.size))
+        self.static.fill(BG)
+        for layer in ("Floors", "Walls", "Furniture"):
+            for i, gid in enumerate(m.layers[layer]):
+                if gid:
+                    self.static.blit(self.sprite(gid), (i%m.width*m.size, i//m.width*m.size))
+        self.ids = list(engine.profiles)
+        self.agent = self.ids[0]
+        self.fov = self.help = self.debug = False
+        self.message = ""
+        self.target_index = 0
+        self.fit()
+
+    @lru_cache(maxsize=64)
+    def sprite(self, gid):
+        m = self.e.map
+        return self.atlas.subsurface(((gid-1)%m.columns*m.size, (gid-1)//m.columns*m.size, m.size, m.size))
+
+    @property
+    def area(self):
+        w, h = self.screen.get_size()
+        sidebar = min(392, w*2//5) if self.inspector.open else 0
+        return pg.Rect(0, 52, max(1, w-sidebar), max(1, h-112))
+
+    @property
+    def panel(self):
+        a = self.area
+        return pg.Rect(a.right, a.y, self.screen.get_width()-a.w, a.h)
+
+    @property
+    def toggle_rect(self):
+        return pg.Rect(self.screen.get_width()-110, 12, 98, 28)
+
+    def fit(self):
+        a = self.area
+        w, h = self.static.get_size()
+        self.scale = max(.15, min((a.w-16)/w, (a.h-16)/h, 1.5))
+        self.center = pg.Vector2(w/2, h/2)
+
+    def observation(self):
+        return self.e.observe(self.agent)
+
+    def nearby(self, view=None):
+        if view is None:
+            view = self.observation()
+        return [obj for obj in view["objects"] if obj["near"]]
+
+    def select(self, agent):
+        self.agent = agent
+        self.target_index = self.inspector.scroll = 0
+        self.message = ""
+
+    def manual(self, action):
+        if self.e.movement:
+            self.e.interrupt_move("Overseer took control")
+        res = self.e.act(self.agent, action)
+        self.message = res.message
+        if "content" in res.observation:
+            if self.inspector.open:
+                self.inspector.select_tab(TABS.index("Knowledge"))
+            else:
+                self.message = res.observation["content"]
+        self.target_index = 0
+
+    def toggle_inspector(self):
+        self.inspector.open = not self.inspector.open
+        self.fit()
+
+    def key(self, k):
+        e = self.e
+        if k in (pg.K_1, pg.K_2, pg.K_3, pg.K_TAB):
+            idx = (self.ids.index(self.agent)+1)%len(self.ids) if k == pg.K_TAB else k-pg.K_1
+            self.select(self.ids[idx])
+        elif k in (pg.K_w, pg.K_s, pg.K_a, pg.K_d):
+            dx, dy = {pg.K_w:(0,-1), pg.K_s:(0,1), pg.K_a:(-1,0), pg.K_d:(1,0)}[k]
+            x, y = e.positions[self.agent]
+            self.manual(dict(action="move_to", target=(x+dx, y+dy)))
+        elif k in (pg.K_e, pg.K_f, pg.K_q):
+            near = self.nearby()
+            if k == pg.K_q:
+                self.target_index += 1
+            elif near:
+                obj = near[self.target_index%len(near)]
+                self.manual(dict(action="inspect" if k == pg.K_e else "interact", object_id=obj["id"]))
+            else:
+                self.message = "No object within reach."
+        elif k == pg.K_u:
+            e.unlock()
+            self.message = "Door locks released."
+        elif k == pg.K_r:
+            e.reset()
+            self.message = "Office restored. Memories retained."
+        elif k == pg.K_i:
+            self.toggle_inspector()
+        elif k in (pg.K_LEFTBRACKET, pg.K_RIGHTBRACKET):
+            self.inspector.select_tab(self.inspector.tab + (1 if k == pg.K_RIGHTBRACKET else -1))
+        elif k in (pg.K_PAGEUP, pg.K_PAGEDOWN):
+            self.inspector.scroll += 8 if k == pg.K_PAGEDOWN else -8
+        elif k == pg.K_v:
+            self.fov = not self.fov
+        elif k == pg.K_h:
+            self.help = not self.help
+        elif k == pg.K_F3:
+            self.debug = not self.debug
+        elif k == pg.K_SPACE:
+            if e.scheduler.running:
+                e.scheduler.pause()
+            else:
+                e.scheduler.resume()
+            self.message = ""
+        elif k == pg.K_n:
+            e.scheduler.pause()
+            actor, result = e.scheduler.step_decision()
+            self.message = f"{actor.capitalize()} · {result.message}"
+        elif k == pg.K_HOME:
+            self.fit()
+        elif k in (pg.K_EQUALS, pg.K_PLUS, pg.K_MINUS):
+            self.zoom(-1 if k == pg.K_MINUS else 1)
+
+    def click(self, pos, button):
+        if button == 1 and self.toggle_rect.collidepoint(pos):
+            self.toggle_inspector()
+        elif self.inspector.open and self.panel.collidepoint(pos) and button == 1:
+            selected = self.inspector.click(pos, self.panel, self.ids)
+            if selected:
+                self.select(selected)
+        elif self.area.collidepoint(pos):
+            local = self.center + (pg.Vector2(pos)-self.area.center)/self.scale
+            tile = floor(local.x/self.e.map.size), floor(local.y/self.e.map.size)
+            if button == 3:
+                self.manual(dict(action="move_to", target=tile))
+            elif button == 1:
+                for agent, point in self.e.positions.items():
+                    if point == tile:
+                        self.select(agent)
+                        break
+
+    def wheel(self, amount, pos):
+        if self.inspector.open and self.panel.collidepoint(pos):
+            self.inspector.scroll -= 3*amount
+        else:
+            self.zoom(amount)
+
+    def zoom(self, d):
+        self.scale = max(.15, min(3, self.scale*1.2**d))
+
+    def label(self, s, x, y, color=INK, font=None):
+        self.screen.blit((font or self.font).render(str(s), True, color), (x, y))
+
+    def draw(self):
+        e, m, a = self.e, self.e.map, self.area
+        s = self.screen
+        s.fill(BG)
+        self.label("Liminal Loop", 14, 14, font=self.title)
+        if s.get_width() >= 760:
+            self.label("Registry Annex", 168, 21, DIM)
+        run_state = "Running" if e.scheduler.running else "Paused"
+        status = f"{run_state}   ·   Cycle {e.cycle}   ·   Decision {e.tick}"
+        status_x = self.toggle_rect.left - 14 - self.small.size(status)[0]
+        if status_x > 155:
+            self.label(status, status_x, 21, ACCENT, self.small)
+        pg.draw.rect(s, RULE, self.toggle_rect, border_radius=4)
+        self.label("I   Inspector", self.toggle_rect.x+9, 19, INK, self.small)
+        s.set_clip(a)
+        extent = tuple(max(1, round(n*self.scale)) for n in self.static.get_size())
+        if getattr(self, "extent", None) != extent:
+            self.background = pg.transform.scale(self.static, extent)
+            self.extent = extent
+        origin = pg.Vector2(a.center)-self.center*self.scale
+        s.blit(self.background, origin)
+        unit = self.scale*m.size
+        def rect(p):
+            x, y = p
+            left, top = round(origin.x+x*unit), round(origin.y+y*unit)
+            return pg.Rect(left, top, round(origin.x+(x+1)*unit)-left, round(origin.y+(y+1)*unit)-top)
+
+        view = self.observation()
+        for k in e.objects:
+            r = rect(m.fixtures[k].pos)
+            if k in e.doors:
+                gid = m.graphics["door_"+e.doors[k].value.lower()]
+                s.blit(pg.transform.scale(self.sprite(gid), r.size), r)
+                name = e.objects[k]["name"]
+                if self.small.size(name)[0] > 4*unit:
+                    name = name.removesuffix(" DOOR")
+                tag = self.small.render(name, True, INK, PANEL)
+                s.blit(tag, tag.get_rect(midbottom=r.midtop))
+            else:
+                pg.draw.circle(s, ACCENT, r.topright, max(3, int(unit*.13)))
+        for i, (k, p) in enumerate(e.positions.items()):
+            r = rect(p)
+            radius = max(4, int(unit*.34))
+            if k == self.agent:
+                pg.draw.circle(s, INK, r.center, radius+3, 2)
+            pg.draw.circle(s, BG, r.center, radius+1)
+            pg.draw.circle(s, e.profiles[k]["color"], r.center, radius)
+            glyph = self.small.render(str(i+1), True, BG)
+            s.blit(glyph, glyph.get_rect(center=r.center))
+        if self.debug or self.fov:
+            visible = set(view["tiles"])
+            shade = pg.Surface((int(unit)+2, int(unit)+2), pg.SRCALPHA)
+            shade.fill((9, 19, 22, 177))
+            light = shade.copy()
+            light.fill((110, 222, 181, 34))
+            for y in range(m.height):
+                for x in range(m.width):
+                    p = (x, y)
+                    r = rect(p)
+                    if self.fov:
+                        s.blit(light if p in visible else shade, r, (0, 0, r.w, r.h))
+                    if self.debug and m.tile("Collision", p):
+                        pg.draw.rect(s, "#ce947f", r, 1)
+        s.set_clip(None)
+        if self.inspector.open:
+            self.inspector.draw(s, self.panel, e, self.agent, view)
+
+        near = self.nearby(view)
+        target = f'    E/F  {near[self.target_index%len(near)]["name"]}' if near else ""
+        self.label(f'{self.agent.capitalize()}  ·  {display_name(view["room"])}  {view["position"]}{target}',
+                   14, a.bottom+7, e.profiles[self.agent]["color"])
+        hint = "Space  Run/pause     N  Step     V  Sight     H  Controls"
+        self.label(self.message or hint, 14, a.bottom+33, DIM, self.small)
+        if self.help:
+            self.draw_help()
+        pg.display.flip()
+
+    def draw_help(self):
+        controls = (
+            "1–3 / Tab   Select or cycle agent", "Click marker or name   Select agent",
+            "WASD   Walk     Right-click floor   Move to tile", "E / F   Inspect / interact     Q   Cycle target",
+            "Space   Run or pause     N   Step one decision", "I   Inspector     [ / ]   Change tab",
+            "Wheel over inspector or PgUp/PgDn   Scroll", "Arrows   Pan     Wheel over map or +/-   Zoom",
+            "Home   Fit map     V   Sight     F3   Collision", "U   Release locks     R   Reset office",
+            "H   Close controls     Esc   Quit",
+        )
+        box = pg.Rect(10, 60, min(375, self.screen.get_width()-20), 0)
+        lines = [line for control in controls for line in wrapped(self.font, control, box.w-24)]
+        box.h = 46 + len(lines)*22
+        pg.draw.rect(self.screen, PANEL, box)
+        pg.draw.rect(self.screen, DIM, box, 1)
+        self.label("Overseer controls", box.x+12, box.y+9, font=self.title)
+        for i, line in enumerate(lines):
+            self.label(line, box.x+12, box.y+42+i*22)
+
+
+def run(engine):
+    pg.init()
+    try:
+        viewer = Viewer(engine)
+        clock = pg.time.Clock()
+        running = True
+        while running:
+            dt = clock.tick(30)/1000
+            for ev in pg.event.get():
+                if ev.type == pg.QUIT or (ev.type == pg.KEYDOWN and ev.key == pg.K_ESCAPE):
+                    running = False
+                elif ev.type == pg.KEYDOWN:
+                    viewer.key(ev.key)
+                elif ev.type == pg.MOUSEWHEEL:
+                    viewer.wheel(ev.y, pg.mouse.get_pos())
+                elif ev.type == pg.MOUSEBUTTONDOWN:
+                    viewer.click(ev.pos, ev.button)
+                elif ev.type == pg.VIDEORESIZE:
+                    viewer.fit()
+            keys = pg.key.get_pressed()
+            viewer.center += pg.Vector2(keys[pg.K_RIGHT]-keys[pg.K_LEFT],
+                                        keys[pg.K_DOWN]-keys[pg.K_UP])*300*dt/viewer.scale
+            engine.scheduler.update(dt)
+            viewer.draw()
+    finally:
+        pg.quit()

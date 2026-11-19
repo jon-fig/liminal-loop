@@ -1,0 +1,36 @@
+{
+  "letter": {
+    "name": "Unsigned letter",
+    "description": "Folded twice, left beside a sleeping terminal.",
+    "content": "I filed my account of the meeting. If yours reads differently, keep both copies.",
+    "clue": "The writer asks that differing accounts both be kept."
+  },
+  "carbon": {
+    "name": "Carbon copy",
+    "description": "The last sheet in the output tray.",
+    "content": "Distribution requested three copies. None of the recipients received the same page.",
+    "clue": "Three copies were requested, and the pages differed."
+  },
+  "roster": {
+    "name": "Shift notice",
+    "description": "A yellowing notice on the north board.",
+    "content": "At the end of shift, wait for the other desks to report. An empty chair cannot countersign.",
+    "clue": "The desks are asked to report before the end of shift."
+  },
+  "directory": {
+    "name": "Transfer directory",
+    "description": "Someone has polished the arrow.",
+    "content": "Records west. Joint review east. Please arrive together.",
+    "clue": "The directory directs staff to arrive together."
+  },
+  "left": {
+    "name": "LEFT DOOR",
+    "description": "Records exit. A brass contact is set into the jamb.",
+    "initial_state": "LOCKED"
+  },
+  "right": {
+    "name": "RIGHT DOOR",
+    "description": "Review exit. The indicator still has power.",
+    "initial_state": "LOCKED"
+  }
+}
