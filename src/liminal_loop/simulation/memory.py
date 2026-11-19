@@ -10,6 +10,7 @@ from .perception import Observation
 
 @dataclass
 class AgentMemory:
+    inspections: dict[str, dict] = field(default_factory=dict)
     documents: dict[str, str] = field(default_factory=dict)
     clues: dict[str, str] = field(default_factory=dict)
     visited_rooms: list[str] = field(default_factory=list)
@@ -62,7 +63,7 @@ class AgentMemory:
 
     def knowledge(self):
         """A detached, serializable snapshot for a controller or inspector."""
-        return dict(documents=dict(self.documents), clues=dict(self.clues),
+        return dict(inspections=deepcopy(self.inspections), documents=dict(self.documents), clues=dict(self.clues),
                     visited_rooms=list(self.visited_rooms), visited_tiles=sorted(self.visited_tiles),
                     walkable=sorted(self.walkable), locations=dict(self.locations),
                     known_exits=dict(self.known_exits), inspected_slots=dict(self.inspected_slots),

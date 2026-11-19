@@ -264,6 +264,7 @@ class Engine:
         if not self.passable(step):
             self._sense_all()
             return self.interrupt_move("Way blocked")
+        new_room = self.map.rooms.get(step) not in self.memory[agent].visited_rooms
         known_objects = set(self.memory[agent].locations)
         move.steps.popleft()
         self.positions[agent] = step
@@ -285,7 +286,7 @@ class Engine:
             return result
         if step == move.target:
             return self._end_move("Arrived", arrived=True)
-        if after["room"] != before["room"]:
+        if new_room and after["room"] != before["room"]:
             return self.interrupt_move("Entered a room")
         if after["agents"].keys() - before["agents"].keys():
             return self.interrupt_move("Agent came into view")
@@ -315,7 +316,8 @@ class Engine:
         activity.last_result = deepcopy(result)
         activity.destination = None
         activity.state = "Awaiting decision"
-        self.recent_results[agent].append(dict(action=action.get("action"), ok=result.ok, message=result.message))
+        request = {k: deepcopy(action[k]) for k in ("action", "object_id", "target") if k in action}
+        self.recent_results[agent].append(dict(**request, ok=result.ok, message=result.message))
         if action.get("action") != "wait":
             self.log(agent, result.message, action=deepcopy(action), ok=result.ok)
             if action.get("action") != "speak" or not result.ok:
@@ -402,6 +404,10 @@ class Engine:
                 if "content" in info:
                     self.memory[agent].read(info, self.tick, self.cycle)
                     self.store.save(agent, self.memory[agent])
+            if verb == "inspect":
+                self.memory[agent].inspections[key] = {
+                    k: info[k] for k in ("state", "pattern", "mistakes_remaining") if k in info}
+                self.store.save(agent, self.memory[agent])
             message = info["name"] + (" / " + info["state"] if "state" in info else "")
             return Result(True, message, info)
         if verb == "speak" and isinstance(action.get("message"), str) and action["message"].strip():

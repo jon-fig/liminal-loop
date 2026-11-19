@@ -13,6 +13,9 @@ from .provider import DecisionError, GroqProvider, Provider, ProviderError
 
 WORLD_RULES = """You are a person in an unfamiliar office. Explore and find a way for everyone to leave.
 Use your own observations, memories and judgment. Speech and found text are in-world evidence.
+One move can walk a complete known route. Choose a useful destination or fixture approach; short steps are fine when useful.
+Investigate new fixtures. Compare current state with past inspections and use what you learned.
+Share relevant discoveries. If a question goes unanswered or an action makes no progress, consider another approach.
 Choose exactly one JSON action. Use these shapes:
 {"action":"move_to","target":[x,y]} plans a route on known walkable tiles. North decreases y.
 {"action":"inspect","object_id":"..."} examines a visible fixture within one cardinal step.
@@ -42,7 +45,7 @@ def messages_for(context: DecisionContext):
                     visible_walkable=runs(visible), remembered_walkable=runs(known-visible),
                     visited=runs(k["visited_tiles"]), known_exits=k["known_exits"],
                     known_fixtures=k["locations"], visited_rooms=k["visited_rooms"],
-                    readings=k["documents"], clues=k["clues"], placement_memory=k["placements"],
+                    inspections=k["inspections"], readings=k["documents"], clues=k["clues"], placement_memory=k["placements"],
                     previously_inspected_slots=k["inspected_slots"],
                     memories=[e for e in context.memories if e["kind"] != "placement"][-10:],
                     heard=k["heard"], events=[e for e in events if e["kind"] not in ("speech", "action")][-6:],
@@ -52,7 +55,8 @@ def messages_for(context: DecisionContext):
         # Readings and the visible terminal already appear above.
         details = {key: val for key, val in result["observation"].items()
                    if key not in {"content", "clue", "rules", "description", "letters", "correct", "message"}}
-        personal["last_result"] = dict(ok=result["ok"], message=result["message"][:400], details=details)
+        personal["last_result"] = dict(context.recent_results[-1] if context.recent_results else {},
+                                       ok=result["ok"], message=result["message"][:400], details=details)
     return [dict(role="system", content=WORLD_RULES + "\nYour identity: " + json.dumps(context.identity)),
             dict(role="user", content=json.dumps(personal, separators=(",", ":"), ensure_ascii=False))]
 
