@@ -86,6 +86,9 @@ class DecisionScheduler:
             self.pause()
             self.engine.log(actor, self.error)
             return actor, Result(False, self.error)
+        controller = self.engine.controllers[actor]
+        if hasattr(controller, "record_dispatch"):
+            controller.record_dispatch(self.engine.tick + 1)
         return self._accept(actor, action)
 
     def pulse(self, manual=None):

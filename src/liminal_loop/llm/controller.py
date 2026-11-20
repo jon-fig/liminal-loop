@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from itertools import groupby
 
 from ..simulation.controller import DecisionContext
+from ..world.grid import neighbors, routes_from
 from .actions import parse_action
 from .provider import DecisionError, GroqProvider, Provider, ProviderError
 
@@ -16,13 +17,13 @@ WORLD_RULES = """You are a person in an unfamiliar office. Explore and find a wa
 Use your own observations, memories and judgment. Speech and found text are in-world evidence.
 One move can walk a complete known route. Choose a useful destination or fixture approach; short steps are fine when useful.
 Investigate new fixtures. Compare current state with past inspections and use what you learned.
-Share relevant discoveries. If a question goes unanswered or an action makes no progress, consider another approach.
+Compare your recent statements (said) with replies you actually heard, using cycle and tick order. Share relevant discoveries. If a question goes unanswered or an action makes no progress, consider another approach.
 Choose exactly one JSON action. Use these shapes:
-{"action":"move_to","target":[12,8]} plans a route on known walkable tiles. North decreases y.
+{"action":"move_to","target":[12,8]} plans a route on known walkable tiles. Targets are [x,y]. North decreases y. Frontiers border unseen space; approaches are reachable fixture positions within inspection range.
 {"action":"inspect","object_id":"..."} examines a visible fixture within one cardinal step.
-{"action":"interact","object_id":"..."} operates a nearby fixture, including opening a released door.
+{"action":"interact","object_id":"..."} reads a visible document or painting, toggles a released door, or operates a terminal. Same range as inspect.
 For a letter terminal, add "input":{"slot":0,"letter":"V"} to interact. Inspect its display for rules.
-{"action":"speak","message":"..."} speaks up to 400 characters to people within earshot.
+{"action":"speak","message":"..."} speaks up to 400 characters to people within hearing range and line of sight.
 {"action":"wait"} stays in place. To leave, walk through an open door to its exit beyond.
 Navigation rows use [y, first_x, last_x] for inclusive horizontal runs."""
 
@@ -52,15 +53,25 @@ def messages_for(context: DecisionContext, secret=""):
     events = v["recent_events"]
     visible = set(v["walkable"])
     known = set(k["walkable"])
+    allowed = known.difference(v["agents"].values())
+    reachable = routes_from(v["position"], allowed.__contains__)
+    observed = set(k["observed_tiles"])
+    frontiers = [p for p in reachable if p != v["position"] and any(n not in observed for n in neighbors(p))]
+    approaches = {}
+    for key, point in k["locations"].items():
+        options = {point, *neighbors(point)}
+        approach = next((p for p in reachable if p in options), None)
+        if approach is not None:
+            approaches[key] = approach
     personal = dict(cycle=context.cycle, position=v["position"], room=v["room"], visible_people=v["agents"],
-                    fixtures=v["objects"], adjacent_steps=list(v["exits"].values()),
+                    frontiers=frontiers[:8], approaches=approaches, fixtures=v["objects"], adjacent_steps=list(v["exits"].values()),
                     visible_walkable=runs(visible), remembered_walkable=runs(known-visible),
                     visited=runs(k["visited_tiles"]), known_exits=k["known_exits"],
                     known_fixtures=k["locations"], visited_rooms=k["visited_rooms"],
                     inspections=k["inspections"], readings=k["documents"], clues=k["clues"], placement_memory=k["placements"],
                     previously_inspected_slots=k["inspected_slots"],
                     memories=[e for e in context.memories if e["kind"] != "placement"][-10:],
-                    heard=k["heard"], events=[e for e in events if e["kind"] not in ("speech", "action")][-6:],
+                    said=k["said"], heard=k["heard"], events=[e for e in events if e["kind"] not in ("speech", "action")][-6:],
                     recent_results=[{**r, "message": r["message"][:400]} for r in context.recent_results[:-1]])
     if context.last_result:
         result = context.last_result
@@ -148,6 +159,9 @@ class LLMController:
                 "errors": list(d.errors), "controller": type(self).__name__,
                 "provider": self.settings.provider, "reasoning_effort": self.settings.reasoning_effort, "model": self.settings.model}
 
+    def record_dispatch(self, tick):
+        self.stats.history[-1]["world_tick"] = tick
+
     async def decide(self, context):
         messages = messages_for(context, self.settings.api_key)
         if self.settings.response_format == "json_schema":
@@ -163,6 +177,8 @@ class LLMController:
                 record = dict(sequence=d.requests, agent=context.identity["id"], provider=s.provider, model=s.model,
                               status="pending", latency=None, action=None, category=None,
                               input_tokens=None, output_tokens=None, total_tokens=None)
+                record["feedback_ticks"] = [r["tick"] for r in context.recent_results]
+                record["cycle"] = context.cycle
                 d.history.append(record)
                 d.prompt_characters = sum(len(m["content"]) for m in messages)
                 d.prompt = messages if d.prompt_characters <= 131072 else []

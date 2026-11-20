@@ -65,6 +65,7 @@ class MovementTests(unittest.TestCase):
         self.assertIsNotNone(shortest_path(sim.positions["jay"], target, sim.passable))
         result = sim.act("jay", {"action": "move_to", "target": target})
         self.assertFalse(result.ok)
+        self.assertEqual(result.observation["reason"], "destination_not_reachable_with_known_map")
         self.assertEqual(sim.positions["jay"], (7, 14))
 
     def test_unseen_change_interrupts_remembered_route_locally(self):

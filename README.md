@@ -213,6 +213,8 @@ Movement already advances locally while a route is in flight. Earlier versions a
 
 **LLM** shows attempted, successful, failed and cancelled requests and the latest 24 attempts per participant. Success means a schema-valid model action. Reported totals include usage on invalid proposals. The average uses successful proposals with a reported total or both input and output counts. Cached input and reasoning output are subsets when supplied. Missing counts are unknown. Attempt latency covers the provider call and validation and excludes pacing. A rate-limit entry records safe numeric limit headers, retry delay and disposition. The existing global interval and Retry-After gate apply across participants. Account quotas vary. Historical TPM divides reported tokens by experiment wall time, including pauses, ending at the final escape.
 
+The **Activity** tab lists five recent world results, including movement endpoints and discoveries, and identifies which decision ticks were included in the latest model attempt. Employees retain their last four outgoing statements alongside the eight messages they personally heard.
+
 Open **Prompt** for the selected participant’s latest sanitized outbound messages, including retry instructions. Scroll with the wheel or PgDn. Section sizes are serialized character counts. The inspector retains one prompt per agent up to 131,072 content characters. Larger requests show their size.
 
 ### Compare Groq decisions
@@ -243,4 +245,4 @@ Repeat each arm to sample variation. Increase the same decision limit for each a
 
 The LLM inspector shows the shared wait deadline, finish status and recent provider failures with safe identifiers and retry disposition. A validation error may include a bounded observation derived from the failed generation. Raw failed text stays private. In the earlier export 14 of 15 JSON errors reached 1,024 output tokens. The export cannot establish why each generation failed. Pacing addresses the separate 429 responses.
 
-Navigation uses runs of personally observed tiles and the engine already plans routes. The export has no per-task reasoning breakdown that would attribute token use to decoding coordinates. Destination suggestions are deferred pending matched-context measurements.
+Navigation uses runs of personally observed tiles and the engine already plans routes. The export has no per-task reasoning breakdown that would attribute token use to decoding coordinates. Each private prompt includes up to eight reachable frontiers bordering unobserved tiles and a reachable approach for each known fixture that has one. Movement failures distinguish unobserved destinations, remembered obstructions or visible occupants, and disconnected known floor. The engine recomputes routes on each request.

@@ -27,6 +27,7 @@ class Door(StrEnum):
 
 @dataclass
 class Activity:
+    observed_before: int = 0
     last_action: dict | None = None
     last_result: Result | None = None
     state: str = "Ready"
@@ -38,6 +39,7 @@ class Movement:
     agent: str
     target: Point
     steps: deque[Point]
+    start: Point
 
 
 class Engine:
@@ -238,6 +240,7 @@ class Engine:
         if self.movement:
             return Result(False, "Movement in progress")
         self.tick += 1
+        self.activity[agent].observed_before = len(self.memory[agent].observed_tiles)
         self.activity[agent].last_action = deepcopy(action)
         view = self.observe(agent)
         self._learn(agent, view)
@@ -252,11 +255,18 @@ class Engine:
         allowed = self.memory[agent].walkable.difference(view["agents"].values())
         path = shortest_path(view["position"], target, allowed.__contains__) if target in allowed else None
         if path is None:
-            return self._finish(agent, Result(False, "No known clear route"))
+            if target not in self.memory[agent].observed_tiles:
+                reason, message = "destination_unknown", "You have not observed that destination."
+            elif target not in allowed:
+                reason, message = "destination_blocked", "That destination is remembered as blocked or visibly occupied."
+            else:
+                reason = "destination_not_reachable_with_known_map"
+                message = "No route connects you to that tile through known clear floor."
+            return self._finish(agent, Result(False, message, dict(reason=reason, position=view["position"])))
         if not path:
             data = dict(position=target, target=target, arrived=True, status="arrived")
             return self._finish(agent, Result(True, "Already there", data))
-        self.movement = Movement(agent, target, deque(path))
+        self.movement = Movement(agent, target, deque(path), view["position"])
         self.activity[agent].state = "Moving"
         self.activity[agent].destination = target
         return self.continue_move(view)
@@ -311,8 +321,10 @@ class Engine:
     def _end_move(self, reason, arrived, escape=None):
         move = self.movement
         self.movement = None
-        data = dict(position=self.positions[move.agent], target=move.target, arrived=arrived,
+        data = dict(start=move.start, position=self.positions[move.agent], target=move.target, arrived=arrived,
                     status="arrived" if arrived else "interrupted")
+        if not arrived:
+            data["reason"] = "route_interrupted"
         if escape:
             data.update(status="escaped", **escape)
         return self._finish(move.agent, Result(True, reason, data))
@@ -323,8 +335,19 @@ class Engine:
         activity.last_result = deepcopy(result)
         activity.destination = None
         activity.state = "Awaiting decision"
-        request = {k: deepcopy(action[k]) for k in ("action", "object_id", "target") if k in action}
-        self.recent_results[agent].append(dict(**request, ok=result.ok, message=result.message))
+        request = {k: deepcopy(action[k]) for k in ("action", "object_id", "target", "input") if k in action}
+        if "reason" in result.observation:
+            request["reason"] = result.observation["reason"]
+        for key in ("start", "position", "status", "outcome"):
+            if key in result.observation:
+                request[key] = result.observation[key]
+        newly_seen = len(self.memory[agent].observed_tiles) - activity.observed_before
+        if newly_seen:
+            request["new_tiles"] = newly_seen
+        discoveries = [e["object_id"] for e in self.recent[agent] if e["tick"] == self.tick and e["kind"] == "discovery"]
+        if discoveries:
+            request["discovered"] = discoveries
+        self.recent_results[agent].append(dict(tick=self.tick, **request, ok=result.ok, message=result.message))
         if action.get("action") != "wait":
             self.log(agent, result.message, action=deepcopy(action), ok=result.ok)
             if action.get("action") != "speak" or not result.ok:
@@ -383,9 +406,11 @@ class Engine:
         verb = action.get("action")
         if verb in ("inspect", "interact"):
             key = action.get("object_id")
-            obj = next((o for o in view["objects"] if o["id"] == key and o["near"]), None)
+            obj = next((o for o in view["objects"] if o["id"] == key), None)
             if obj is None:
-                return Result(False, "Nothing within reach")
+                return Result(False, "That fixture is not visible.", dict(reason="target_not_visible"))
+            if not obj["near"]:
+                return Result(False, "Move within one cardinal step of that fixture.", dict(reason="target_out_of_range"))
             source = self.objects[key]
             info = dict(id=key, name=source["name"], description=source["description"])
             if obj["kind"] == "terminal":
@@ -424,6 +449,8 @@ class Engine:
             self.conversation.append(dict(**event, listeners=heard))
             for a in [agent, *heard]:
                 self.recent[a].append(event.copy())
+            self.memory[agent].said.append(dict(message=message[:400], tick=self.tick, cycle=self.cycle))
+            self.store.save(agent, self.memory[agent])
             for a in heard:
                 self.memory[a].hear(event)
                 self.store.save(a, self.memory[a])
