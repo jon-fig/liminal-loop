@@ -86,6 +86,7 @@ def sections(engine, agent, view, tab):
             ("Next scheduled agent", [(engine.scheduler.next_agent or "None").capitalize()]),
             ("Current destination", [str(activity.destination)] if activity.destination else []),
             ("Last requested action", [json.dumps(activity.last_action)] if activity.last_action else []),
+            ("Model dispatch to world", [f'Request {latest["sequence"]}, decision {latest["world_tick"]}'] if "world_tick" in latest else []),
             ("Last model attempt", [str(latest.get("category") or latest.get("status"))] if latest else []),
             ("Result ticks in latest model prompt", [f'Cycle {latest["cycle"]}: {latest["feedback_ticks"]}'] if latest else []),
             ("Recent world results", [json.dumps(r) for r in reversed(engine.recent_results[agent])]),
@@ -143,6 +144,8 @@ def sections(engine, agent, view, tab):
                 line += f' · {r["latency"]:.2f}s'
             line += f' · {r["action"] or r["category"] or "pending"}'
             attempts.append(line)
+            if "world_tick" in r:
+                attempts.append(f'Schema passed · dispatched as decision {r["world_tick"]}')
             if r.get("http_status"):
                 attempts.append(f'HTTP {r["http_status"]} · {r.get("code") or r["category"]} · {r.get("request_id") or "ID unavailable"}')
                 attempts.append(r["explanation"])

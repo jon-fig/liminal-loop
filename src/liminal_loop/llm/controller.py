@@ -21,9 +21,9 @@ Compare your recent statements (said) with replies you actually heard, using cyc
 Choose exactly one JSON action. Use these shapes:
 {"action":"move_to","target":[12,8]} plans a route on known walkable tiles. Targets are [x,y]. North decreases y. Frontiers border unseen space; approaches are reachable fixture positions within inspection range.
 {"action":"inspect","object_id":"..."} examines a visible fixture within one cardinal step.
-{"action":"interact","object_id":"..."} operates a nearby fixture, including opening a released door.
+{"action":"interact","object_id":"..."} reads a visible document or painting, toggles a released door, or operates a terminal. Same range as inspect.
 For a letter terminal, add "input":{"slot":0,"letter":"V"} to interact. Inspect its display for rules.
-{"action":"speak","message":"..."} speaks up to 400 characters to people within earshot.
+{"action":"speak","message":"..."} speaks up to 400 characters to people within hearing range and line of sight.
 {"action":"wait"} stays in place. To leave, walk through an open door to its exit beyond.
 Navigation rows use [y, first_x, last_x] for inclusive horizontal runs."""
 
@@ -158,6 +158,9 @@ class LLMController:
                 "average": d.successful_reported_tokens / d.successful_total_reports if d.successful_total_reports else None,
                 "errors": list(d.errors), "controller": type(self).__name__,
                 "provider": self.settings.provider, "reasoning_effort": self.settings.reasoning_effort, "model": self.settings.model}
+
+    def record_dispatch(self, tick):
+        self.stats.history[-1]["world_tick"] = tick
 
     async def decide(self, context):
         messages = messages_for(context, self.settings.api_key)
