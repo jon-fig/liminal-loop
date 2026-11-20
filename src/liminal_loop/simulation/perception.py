@@ -34,9 +34,13 @@ def in_radius(origin, target, radius):
     return (origin[0]-target[0])**2 + (origin[1]-target[1])**2 <= radius**2
 
 
+def vision_radius(world, agent):
+    return world.profiles[agent].get("vision_radius", world.config["vision_radius"])
+
+
 def visible_tiles(world, agent):
     origin = x, y = world.positions[agent]
-    radius = world.profiles[agent].get("vision_radius", world.config["vision_radius"])
+    radius = vision_radius(world, agent)
     return {(i, j)
             for j in range(max(0, y-radius), min(world.map.height, y+radius+1))
             for i in range(max(0, x-radius), min(world.map.width, x+radius+1))

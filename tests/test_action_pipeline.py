@@ -85,14 +85,14 @@ def test_mock_frontier_discovery_reading_and_recovery():
         engine.scheduler.close()
 
 
-def test_fixture_failure_reasons_depend_only_on_sight_and_range():
+def test_unknown_fixtures_are_private_and_interact_requires_range():
     engine = Engine()
     for action in ("inspect", "interact"):
         for fixture in ("release_record", "absent"):
             result = engine.act("jay", dict(action=action, object_id=fixture))
             assert result.observation == {"reason": "target_not_visible"}
-        result = engine.act("jay", dict(action=action, object_id="eden_painting"))
-        assert result.observation == {"reason": "target_out_of_range"}
+    result = engine.act("jay", dict(action="interact", object_id="eden_painting"))
+    assert result.observation == {"reason": "target_out_of_range"}
     assert not engine.memory["jay"].inspections and not engine.memory["jay"].documents
 
 

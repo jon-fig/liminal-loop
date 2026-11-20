@@ -168,13 +168,15 @@ A listener receives the speaker and message. Reading the underlying document is 
 | Request | Resolution |
 | --- | --- |
 | `{"action": "move_to", "target": [7, 11]}` | Plan a shortest route through remembered walkable tiles, using current sightings to update terrain and avoid visible occupants |
-| `{"action": "inspect", "object_id": "metal_wings"}` | Read a visible fixture on the same tile or one cardinal step away |
+| `{"action": "inspect", "object_id": "metal_wings"}` | Walk to the nearest reachable inspection position for a visible or personally remembered fixture and inspect it in one decision |
 | `{"action": "interact", "object_id": "left"}` | Operate a reachable door or read a document |
 | `{"action": "interact", "object_id": "hangman_terminal", "input": {"slot": 2, "letter": "G"}}` | Submit a slot and a letter from within reach. Feedback includes the outcome and public display. |
 | `{"action": "speak", "message": "I found a letter."}` | Deliver the message to eligible listeners and record it in the Overseer's transcript |
 | `{"action": "wait"}` | End the decision in place |
 
-Every request returns a `Result` with `ok`, `message`, and a structured `observation` of its outcome. A completed movement result includes its target, final position, `arrived` flag, and `status` (`arrived` or `interrupted`). Unknown, occupied, or unreachable destinations can return `ok=False`. The engine checks each step against actual collisions. A newly discovered fixture, an agent coming into sight, a first room visit, or an obstruction can interrupt a route and give the agent a chance to reconsider on its next turn.
+Every request returns a `Result` with `ok`, `message`, and a structured `observation` of its outcome. A completed movement result includes its target, final position, `arrived` flag, and `status` (`arrived` or `interrupted`). Unknown, occupied, or unreachable destinations can return `ok=False`. The engine checks each step against actual collisions. A newly discovered fixture, an agent coming into sight, a first room visit, or an obstruction can interrupt a `move_to` route and give the agent a chance to reconsider on its next turn.
+
+For `inspect`, the engine searches the office geometry for a reachable position on or cardinally adjacent to the fixture. It records sightings along the way and continues through discoveries. If the next step becomes blocked, the engine can replan twice during the same decision. An unreachable approach ends the inspection with `inspection_unreachable`. At arrival the agent must still see the fixture within reach to receive its inspection result.
 
 One accepted move can span several tiles. In timed play each clock pulse advances one tile or starts a new action. The next controller runs after the current action finishes and receives a fresh observation. Set `ticks_per_second` in the simulation configuration to adjust the pulse rate. `scheduler.step_decision()` completes one decision without a display or timer. `Engine.advance()` completes a round in sequence. Manual actions can interrupt an active route and leave the next scheduled agent in order.
 
@@ -184,7 +186,7 @@ The `Puzzle.on_action` hook still records inspections and interactions. The term
 
 The scheduler pumps one async request between Pygame frames. Accepted multi-tile routes use one decision. Pausing, resetting, taking manual control or quitting cancels pending work and discards stale proposals. Temporary API failures, timeouts and malformed proposals have bounded retries with backoff. Groq's Retry-After deadline applies across all participants. Exhausting retries leaves the same employee next in line. Inspect **LLM**, then press **N** to retry once through the scheduler or **Space** to resume.
 
-Requests include compact runs of personally observed floor tiles, the employee's readings and placement discoveries, up to eight heard messages, ten recent autobiographical entries, six environmental events and five action results. Only the engine can apply a proposal. A valid attempt to act on an out-of-reach object produces an ordinary failed in-world action.
+Requests include compact runs of personally observed floor tiles, the employee's readings and placement discoveries, up to eight heard messages, ten recent autobiographical entries, six environmental events and five action results. Only the engine can apply a proposal. An `interact` request for an out-of-reach fixture produces an ordinary failed in-world action.
 
 Usage counts each request attempt, including retries. The input, output and total token counters use the fields Groq reports, including usage received with an unusable action. A request with missing usage adds zero reported tokens. Model reasoning and raw error bodies stay outside the simulation records.
 

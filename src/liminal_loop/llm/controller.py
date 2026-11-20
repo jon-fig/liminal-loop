@@ -20,8 +20,8 @@ Investigate new fixtures. Compare current state with past inspections and use wh
 Compare your recent statements (said) with replies you actually heard, using cycle and tick order. Share relevant discoveries. If a question goes unanswered or an action makes no progress, consider another approach.
 Choose exactly one JSON action. Use these shapes:
 {"action":"move_to","target":[12,8]} plans a route on known walkable tiles. Targets are [x,y]. North decreases y. Frontiers border unseen space; approaches are reachable fixture positions within inspection range.
-{"action":"inspect","object_id":"..."} examines a visible fixture within one cardinal step.
-{"action":"interact","object_id":"..."} reads a visible document or painting, toggles a released door, or operates a terminal. Same range as inspect.
+{"action":"inspect","object_id":"..."} automatically walks to and inspects a fixture you see or personally remember. Request inspection directly.
+{"action":"interact","object_id":"..."} reads a visible document or painting, toggles a released door, or operates a terminal from the same tile or one cardinal step away.
 For a letter terminal, add "input":{"slot":0,"letter":"V"} to interact. Inspect its display for rules.
 {"action":"speak","message":"..."} speaks up to 400 characters to people within hearing range and line of sight.
 {"action":"wait"} stays in place. To leave, walk through an open door to its exit beyond.

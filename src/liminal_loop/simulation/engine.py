@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from ..world.grid import shortest_path
+from ..world.grid import line_of_sight, neighbors, path_to, routes_from, shortest_path
 from ..world.map_loader import Point, load_map
 from . import perception
 from .controller import Controller, DecisionContext, DeterministicController, Identity, Result
@@ -17,6 +17,7 @@ from .roster import participants
 from .scheduler import DecisionScheduler
 
 ROOT = Path(__file__).resolve().parents[1]
+MAX_INSPECTION_REPLANS = 2
 
 
 class Door(StrEnum):
@@ -40,6 +41,8 @@ class Movement:
     target: Point
     steps: deque[Point]
     start: Point
+    inspect_id: str | None = None
+    replans: int = 0
 
 
 class Engine:
@@ -246,6 +249,12 @@ class Engine:
         self._learn(agent, view)
         if action.get("action") == "move_to":
             return self._start_move(agent, action.get("target"), view)
+        if action.get("action") == "inspect":
+            key = action.get("object_id")
+            locations = self.memory[agent].locations
+            if isinstance(key, str) and key in locations:
+                self.movement = Movement(agent, locations[key], deque(), view["position"], inspect_id=key)
+                return self.continue_move(view)
         return self._finish(agent, self._apply(agent, action, view))
 
     def _start_move(self, agent, target, view):
@@ -271,15 +280,55 @@ class Engine:
         self.activity[agent].destination = target
         return self.continue_move(view)
 
+    def _complete_inspection(self, move, view):
+        self.movement = None
+        action = self.activity[move.agent].last_action
+        return self._finish(move.agent, self._apply(move.agent, action, view))
+
+    def _plan_inspection(self, move, view):
+        """Install a shortest legal approach, or return the final result."""
+        agent = move.agent
+        if any(obj["id"] == move.inspect_id and obj["near"] for obj in view["objects"]):
+            return self._complete_inspection(move, view)
+
+        if move.steps:
+            move.replans += 1
+        if move.replans > MAX_INSPECTION_REPLANS:
+            failure = "The route to this fixture kept becoming blocked."
+        else:
+            fixture = self.memory[agent].locations[move.inspect_id]
+            radius = perception.vision_radius(self, agent)
+            approaches = {p for p in (fixture, *neighbors(fixture))
+                          if perception.in_radius(p, fixture, radius) and line_of_sight(p, fixture, self.opaque)}
+            # Crossing an exit ends the agent's participation. Keep inspection routes inside.
+            reachable = routes_from(view["position"], lambda p: p not in self.exit_at and self.passable(p))
+            # BFS visits in increasing path length, including when two approaches tie.
+            target = next((p for p in reachable if p in approaches and p != view["position"]), None)
+            if target is not None:
+                move.target = target
+                move.steps = deque(path_to(reachable, target))
+                self.activity[agent].state = "Moving"
+                self.activity[agent].destination = target
+                return None
+            failure = "No legal inspection position is reachable."
+
+        self.movement = None
+        return self._finish(agent, Result(False, failure, dict(reason="inspection_unreachable", position=view["position"])))
+
     def continue_move(self, before=None):
         move = self.movement
         agent = move.agent
         if before is None:
             before = self.observe(agent)
+        if not move.steps or not self.passable(move.steps[0]):
+            if move.steps:
+                before = self._sense_all()[agent]
+            if move.inspect_id is None:
+                return self.interrupt_move("Way blocked")
+            result = self._plan_inspection(move, before)
+            if result is not None:
+                return result
         step = move.steps[0]
-        if not self.passable(step):
-            self._sense_all()
-            return self.interrupt_move("Way blocked")
         new_room = self.map.rooms.get(step) not in self.memory[agent].visited_rooms
         known_objects = set(self.memory[agent].locations)
         move.steps.popleft()
@@ -302,7 +351,12 @@ class Engine:
                 self.log(None, "Cycle complete")
             return result
         if step == move.target:
+            if move.inspect_id is not None:
+                return self._complete_inspection(move, after)
             return self._end_move("Arrived", arrived=True)
+        moving = Result(True, "Moving", dict(position=step, target=move.target, arrived=False))
+        if move.inspect_id is not None:
+            return moving
         if new_room and after["room"] != before["room"]:
             return self.interrupt_move("Entered a room")
         if after["agents"].keys() - before["agents"].keys():
@@ -313,7 +367,7 @@ class Engine:
         obstacles = (set(after["tiles"]) - set(after["walkable"])) | set(after["agents"].values())
         if not obstacles.isdisjoint(move.steps):
             return self.interrupt_move("Route obstructed")
-        return Result(True, "Moving", dict(position=step, target=move.target, arrived=False))
+        return moving
 
     def interrupt_move(self, reason):
         return self._end_move(reason, arrived=False)
@@ -327,7 +381,7 @@ class Engine:
             data["reason"] = "route_interrupted"
         if escape:
             data.update(status="escaped", **escape)
-        return self._finish(move.agent, Result(True, reason, data))
+        return self._finish(move.agent, Result(move.inspect_id is None, reason, data))
 
     def _finish(self, agent, result):
         activity = self.activity[agent]

@@ -25,10 +25,14 @@ def routes_from(start, passable, goal=None):
 def shortest_path(start, goal, passable):
     """Return steps after start, or None if goal is unreachable."""
     parents = routes_from(start, passable, goal)
+    return path_to(parents, goal)
+
+def path_to(parents, goal):
+    """Recover the steps to a reached tile from a routes_from predecessor tree."""
     if goal not in parents:
         return None
     path = []
-    while goal != start:
+    while parents[goal] is not None:
         path.append(goal)
         goal = parents[goal]
     return path[::-1]
