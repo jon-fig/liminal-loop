@@ -22,6 +22,7 @@ class AgentMemory:
     entries: list[dict] = field(default_factory=list)
     placements: dict[tuple[int, str], bool] = field(default_factory=dict)
     inspected_slots: dict[int, str] = field(default_factory=dict)
+    said: deque = field(default_factory=lambda: deque(maxlen=4))
     heard: deque = field(default_factory=lambda: deque(maxlen=8))
 
     def learn(self, view: Observation, tick: int, cycle: int) -> bool:
@@ -70,7 +71,7 @@ class AgentMemory:
                     visited_rooms=list(self.visited_rooms), visited_tiles=sorted(self.visited_tiles),
                     observed_tiles=sorted(self.observed_tiles), walkable=sorted(self.walkable), locations=dict(self.locations),
                     known_exits=dict(self.known_exits), inspected_slots=dict(self.inspected_slots),
-                    heard=deepcopy(list(self.heard)),
+                    said=deepcopy(list(self.said)), heard=deepcopy(list(self.heard)),
                     placements=[dict(slot=s, letter=l, correct=ok) for (s, l), ok in self.placements.items()])
 
 

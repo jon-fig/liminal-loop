@@ -436,6 +436,8 @@ class Engine:
             self.conversation.append(dict(**event, listeners=heard))
             for a in [agent, *heard]:
                 self.recent[a].append(event.copy())
+            self.memory[agent].said.append(dict(message=message[:400], tick=self.tick, cycle=self.cycle))
+            self.store.save(agent, self.memory[agent])
             for a in heard:
                 self.memory[a].hear(event)
                 self.store.save(a, self.memory[a])

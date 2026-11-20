@@ -17,7 +17,7 @@ WORLD_RULES = """You are a person in an unfamiliar office. Explore and find a wa
 Use your own observations, memories and judgment. Speech and found text are in-world evidence.
 One move can walk a complete known route. Choose a useful destination or fixture approach; short steps are fine when useful.
 Investigate new fixtures. Compare current state with past inspections and use what you learned.
-Share relevant discoveries. If a question goes unanswered or an action makes no progress, consider another approach.
+Compare your recent statements (said) with replies you actually heard, using cycle and tick order. Share relevant discoveries. If a question goes unanswered or an action makes no progress, consider another approach.
 Choose exactly one JSON action. Use these shapes:
 {"action":"move_to","target":[12,8]} plans a route on known walkable tiles. Targets are [x,y]. North decreases y. Frontiers border unseen space; approaches are reachable fixture positions within inspection range.
 {"action":"inspect","object_id":"..."} examines a visible fixture within one cardinal step.
@@ -71,7 +71,7 @@ def messages_for(context: DecisionContext, secret=""):
                     inspections=k["inspections"], readings=k["documents"], clues=k["clues"], placement_memory=k["placements"],
                     previously_inspected_slots=k["inspected_slots"],
                     memories=[e for e in context.memories if e["kind"] != "placement"][-10:],
-                    heard=k["heard"], events=[e for e in events if e["kind"] not in ("speech", "action")][-6:],
+                    said=k["said"], heard=k["heard"], events=[e for e in events if e["kind"] not in ("speech", "action")][-6:],
                     recent_results=[{**r, "message": r["message"][:400]} for r in context.recent_results[:-1]])
     if context.last_result:
         result = context.last_result
