@@ -51,6 +51,8 @@ class GroqProvider:
         s = self.settings
         payload = dict(model=s.model, temperature=s.temperature, max_completion_tokens=s.max_output_tokens,
                        response_format={"type": "json_object"}, tool_choice="none", messages=messages)
+        if s.reasoning_effort != "default":
+            payload["reasoning_effort"] = s.reasoning_effort
         try:
             async with httpx.AsyncClient(transport=self.transport, timeout=s.timeout) as client:
                 response = await client.post(s.base_url + "/chat/completions", json=payload,

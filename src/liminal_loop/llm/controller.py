@@ -146,7 +146,7 @@ class LLMController:
         return {**vars(d), "history": list(d.history),
                 "average": d.successful_reported_tokens / d.successful_total_reports if d.successful_total_reports else None,
                 "errors": list(d.errors), "controller": type(self).__name__,
-                "provider": self.settings.provider, "model": self.settings.model}
+                "provider": self.settings.provider, "reasoning_effort": self.settings.reasoning_effort, "model": self.settings.model}
 
     async def decide(self, context):
         messages = messages_for(context, self.settings.api_key)

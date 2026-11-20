@@ -24,6 +24,8 @@ class Settings:
     min_interval: float = 2
     max_retries: int = 2
 
+    reasoning_effort: str = "default"
+
     active_agents: tuple[str, ...] = ("jay", "mark", "stan")
 
     @classmethod
@@ -62,7 +64,11 @@ class Settings:
                 raise ValueError(f"Invalid value for {name}.") from None
             return value
 
-        return cls(active_agents=active, mode=mode, api_key=key, model=model, base_url=base,
+        supported = base == cls.base_url and model in {"openai/gpt-oss-120b", "openai/gpt-oss-20b"}
+        effort = env.get("LLM_REASONING_EFFORT", "low" if supported else "default")
+        if effort not in ("default", "low", "medium", "high") or (not supported and effort != "default"):
+            raise ValueError("LLM_REASONING_EFFORT requires default, or low/medium/high on Groq GPT-OSS.")
+        return cls(active_agents=active, reasoning_effort=effort, mode=mode, api_key=key, model=model, base_url=base,
                    temperature=number("LLM_TEMPERATURE", float, cls.temperature, 0, 2),
                    max_output_tokens=number("LLM_MAX_OUTPUT_TOKENS", int, cls.max_output_tokens, 1),
                    timeout=number("LLM_REQUEST_TIMEOUT", float, cls.timeout, .001),

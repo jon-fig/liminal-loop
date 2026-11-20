@@ -139,7 +139,7 @@ def sections(engine, agent, view, tab):
             attempts.extend(f'{k} · {v}' for k, v in r.get("limits", {}).items())
         return [
             ("Controller", [d["controller"], f'{d.get("provider", "Local")} · {d.get("model", "Deterministic")}']),
-            ("Request state", [d["state"]]),
+            ("Request state", [d["state"], f'Reasoning effort · {d.get("reasoning_effort", "unavailable")}']),
             ("Experiment", [f'{summary["active_count"]} active · {g["requests"]} requests · {g["provider_errors"]} provider errors',
                             f'{g["input_tokens"]} input · {g["output_tokens"]} output · {g["total_tokens"]} total',
                             f'{summary["elapsed_seconds"]:.0f}s elapsed · {summary["average_tpm"]:.0f} historical avg TPM']),
