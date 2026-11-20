@@ -18,10 +18,10 @@ One move can walk a complete known route. Choose a useful destination or fixture
 Investigate new fixtures. Compare current state with past inspections and use what you learned.
 Share relevant discoveries. If a question goes unanswered or an action makes no progress, consider another approach.
 Choose exactly one JSON action. Use these shapes:
-{"action":"move_to","target":[x,y]} plans a route on known walkable tiles. North decreases y.
+{"action":"move_to","target":[12,8]} plans a route on known walkable tiles. North decreases y.
 {"action":"inspect","object_id":"..."} examines a visible fixture within one cardinal step.
 {"action":"interact","object_id":"..."} operates a nearby fixture, including opening a released door.
-For a letter terminal, add "input":{"slot":index,"letter":"..."} to interact. Inspect its display for rules.
+For a letter terminal, add "input":{"slot":0,"letter":"V"} to interact. Inspect its display for rules.
 {"action":"speak","message":"..."} speaks up to 400 characters to people within earshot.
 {"action":"wait"} stays in place. To leave, walk through an open door to its exit beyond.
 Navigation rows use [y, first_x, last_x] for inclusive horizontal runs."""
@@ -150,6 +150,8 @@ class LLMController:
 
     async def decide(self, context):
         messages = messages_for(context, self.settings.api_key)
+        if self.settings.response_format == "json_schema":
+            messages[0]["content"] = messages[0]["content"].replace("Choose exactly one JSON action.", "Return one JSON object with the chosen action under proposal.")
         d, s = self.stats, self.settings
         try:
             for attempt in range(s.max_retries+1):
@@ -168,7 +170,7 @@ class LLMController:
                     async with asyncio.timeout(s.timeout):
                         reply = await self.provider.complete(messages)
                     d.account(reply.usage, record)
-                    action = parse_action(reply.content, s.api_key)
+                    action = parse_action(reply.content, s.api_key, wrapped=s.response_format == "json_schema")
                 except asyncio.CancelledError:
                     d.cancelled += 1
                     record.update(status="cancelled", category="cancellation")

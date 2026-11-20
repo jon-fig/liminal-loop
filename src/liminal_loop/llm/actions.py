@@ -5,7 +5,7 @@ import re
 from jsonschema import Draft202012Validator
 
 from ..simulation.puzzle import LETTERS, SLOTS
-from .provider import DecisionError
+from ..simulation.controller import DecisionError
 
 
 def object_schema(**fields):
@@ -30,7 +30,25 @@ ACTION_SCHEMA = {"oneOf": [
 _VALIDATOR = Draft202012Validator(ACTION_SCHEMA)
 
 
-def parse_action(content, secret):
+def provider_schema(node):
+    """Project the local contract onto Groq's closed-object strict subset."""
+    if "const" in node:
+        return {"type": "string", "enum": [node["const"]]}
+    if "properties" in node:
+        return object_schema(**{key: provider_schema(value) for key, value in node["properties"].items()})
+    if "items" in node:
+        return {"type": "array", "items": provider_schema(node["items"])}
+    if "enum" in node:
+        return {"type": "string", "enum": node["enum"]}
+    return {"type": node["type"]}
+
+
+STRICT_FORMAT = {"type": "json_schema", "json_schema": {
+    "name": "agent_action", "strict": True,
+    "schema": object_schema(proposal={"anyOf": [provider_schema(a) for a in ACTION_SCHEMA["oneOf"]]})}}
+
+
+def parse_action(content, secret, wrapped=False):
     if not isinstance(content, str) or len(content) > 8192:
         raise DecisionError("Groq returned an incomplete or oversized action.")
     def reject_number(value):
@@ -45,6 +63,10 @@ def parse_action(content, secret):
                             object_pairs_hook=unique_keys)
     except (ValueError, RecursionError):
         raise DecisionError("Groq returned invalid action JSON.") from None
+    if wrapped and isinstance(action, dict) and set(action) == {"proposal"}:
+        action = action["proposal"]
+    elif wrapped:
+        raise DecisionError("Groq returned an invalid action envelope.")
     if not _VALIDATOR.is_valid(action):
         raise DecisionError("Groq returned an action outside the action schema.")
     for value in (action.get("message", ""), action.get("object_id", "")):

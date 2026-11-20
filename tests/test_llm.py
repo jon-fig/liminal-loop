@@ -53,7 +53,7 @@ class ConfigurationTests(unittest.TestCase):
         def configure(settings, agents):
             provider = GroqProvider(settings, httpx.MockTransport(lambda req: response()))
             return groq_controllers(settings, agents, provider)
-        env = dict(CONTROLLER_MODE="llm", ACTIVE_AGENTS="jay,mark,stan", GROQ_API_KEY=TEST_KEY, LLM_MIN_REQUEST_INTERVAL="0")
+        env = dict(CONTROLLER_MODE="llm", LLM_RESPONSE_FORMAT="json_object", ACTIVE_AGENTS="jay,mark,stan", GROQ_API_KEY=TEST_KEY, LLM_MIN_REQUEST_INTERVAL="0")
         output = StringIO()
         with (patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", ["liminal-loop", "--headless", "3"]),
               patch("liminal_loop.llm.controller.groq_controllers", side_effect=configure), redirect_stdout(output)):

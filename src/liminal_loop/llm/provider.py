@@ -7,6 +7,8 @@ from typing import Protocol
 
 import httpx
 
+from .actions import STRICT_FORMAT
+
 from ..simulation.controller import DecisionError
 
 
@@ -51,6 +53,8 @@ class GroqProvider:
         s = self.settings
         payload = dict(model=s.model, temperature=s.temperature, max_completion_tokens=s.max_output_tokens,
                        response_format={"type": "json_object"}, tool_choice="none", messages=messages)
+        if s.response_format == "json_schema":
+            payload["response_format"] = STRICT_FORMAT
         if s.reasoning_effort != "default":
             payload["reasoning_effort"] = s.reasoning_effort
         try:
