@@ -216,6 +216,8 @@ class GroqTests(unittest.TestCase):
         d = e.scheduler.diagnostics("jay")
         self.assertEqual((d["invalid_responses"], d["requests"], d["total_tokens"]), (4, 4, 63))
         self.assertNotIn(TEST_KEY, json.dumps(d))
+        self.assertEqual([r["category"] for r in d["history"]][:3], ["malformed_json", "invalid_action", "output_length"])
+        self.assertEqual(d["history"][2]["finish_reason"], "length")
         # A structurally valid action still goes through engine reach and sight checks.
         self.assertFalse(e.scheduler.step_decision()[1].ok)
         self.assertEqual((e.tick, e.scheduler.next_agent), (1, "mark"))

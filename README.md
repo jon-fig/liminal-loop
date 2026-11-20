@@ -46,13 +46,15 @@ The CLI reads `.env` in its working directory with python-dotenv. Exported envir
 | `GROQ_API_KEY` | empty | Required in LLM mode |
 | `LLM_MODEL` | `openai/gpt-oss-120b` | Exact requested model ID |
 | `LLM_BASE_URL` | `https://api.groq.com/openai/v1` | HTTPS API base |
+| `LLM_REASONING_EFFORT` | `low` on Groq GPT-OSS | low, medium, high, or default to omit the parameter |
+| `LLM_RESPONSE_FORMAT` | `json_schema` on Groq GPT-OSS | Strict action envelope or explicit json_object mode |
 | `LLM_TEMPERATURE` | `0.7` | Sampling temperature from 0 to 2 |
 | `LLM_MAX_OUTPUT_TOKENS` | `1024` | Completion budget per request |
 | `LLM_REQUEST_TIMEOUT` | `60` | Deadline in seconds for each network attempt |
 | `LLM_MIN_REQUEST_INTERVAL` | `2` | Minimum seconds between request starts, shared by all agents |
 | `LLM_MAX_RETRIES` | `2` | Additional attempts per decision, configurable from 0 to 10 |
 
-Groq lists `openai/gpt-oss-120b` with JSON Object Mode. The client calls the OpenAI-compatible `/chat/completions` endpoint with tool use disabled and validates the returned JSON locally. Account access and rate limits vary. Authentication and unavailable-model errors pause the experiment on the same agent. [Groq model card](https://console.groq.com/docs/model/openai/gpt-oss-120b) · [API reference](https://console.groq.com/docs/api-reference) · [Account rate limits](https://console.groq.com/docs/rate-limits)
+Groq supports strict structured outputs on its GPT-OSS models. The client calls the OpenAI-compatible `/chat/completions` endpoint with tool use disabled and validates the returned JSON locally. Account access and rate limits vary. Authentication and unavailable-model errors pause the experiment on the same agent. [Groq model card](https://console.groq.com/docs/model/openai/gpt-oss-120b) · [API reference](https://console.groq.com/docs/api-reference) · [Account rate limits](https://console.groq.com/docs/rate-limits)
 
 ## Participants
 
@@ -212,3 +214,33 @@ Movement already advances locally while a route is in flight. Earlier versions a
 **LLM** shows attempted, successful, failed and cancelled requests and the latest 24 attempts per participant. Success means a schema-valid model action. Reported totals include usage on invalid proposals. The average uses successful proposals with a reported total or both input and output counts. Cached input and reasoning output are subsets when supplied. Missing counts are unknown. Attempt latency covers the provider call and validation and excludes pacing. A rate-limit entry records safe numeric limit headers, retry delay and disposition. The existing global interval and Retry-After gate apply across participants. Account quotas vary. Historical TPM divides reported tokens by experiment wall time, including pauses, ending at the final escape.
 
 Open **Prompt** for the selected participant’s latest sanitized outbound messages, including retry instructions. Scroll with the wheel or PgDn. Section sizes are serialized character counts. The inspector retains one prompt per agent up to 131,072 content characters. Larger requests show their size.
+
+### Compare Groq decisions
+
+For a small experiment use the following settings with your local API key.
+
+```dotenv
+CONTROLLER_MODE=llm
+ACTIVE_AGENTS=jay
+LLM_MODEL=openai/gpt-oss-120b
+LLM_REASONING_EFFORT=low
+LLM_RESPONSE_FORMAT=json_schema
+LLM_MAX_OUTPUT_TOKENS=1024
+LLM_MIN_REQUEST_INTERVAL=15
+```
+
+On the official Groq endpoint the app enables strict schemas and low effort by default for GPT-OSS 120B and 20B. For other model IDs or base URLs it defaults to JSON object mode and omits effort. Explicit incompatible selections fail during configuration. Strict mode uses a required proposal object containing one of six action shapes. Local validation enforces coordinate length, text limits and slot bounds, and the engine checks reachability and world state. The mode stays fixed through retries. [Groq structured outputs](https://console.groq.com/docs/structured-outputs) · [Groq reasoning controls](https://console.groq.com/docs/reasoning)
+
+With the environment activated, run these commands separately when ready to spend tokens. Each starts fresh with the same Jay-only opening decision context. Keep model, temperature, interval, budget and retry count identical.
+
+```bash
+LLM_REASONING_EFFORT=default LLM_RESPONSE_FORMAT=json_object python tools/compare_decisions.py --live --decisions 1
+LLM_REASONING_EFFORT=low LLM_RESPONSE_FORMAT=json_object python tools/compare_decisions.py --live --decisions 1
+LLM_REASONING_EFFORT=low LLM_RESPONSE_FORMAT=json_schema python tools/compare_decisions.py --live --decisions 1
+```
+
+Repeat each arm to sample variation. Increase the same decision limit for each arm to compare first clue, first terminal attempt, current pattern, resets and escape. Later contexts diverge as agents make different decisions. The denominator counts engine results with ok=true. Wall latency includes pacing and retries. Local invalid responses include incomplete and malformed completions. Compare usage report coverage with attempted requests and reconcile missing error usage against a Groq export. Reported totals can undercount cost. Low effort may change puzzle progress and total experiment cost.
+
+The LLM inspector shows the shared wait deadline, finish status and recent provider failures with safe identifiers and retry disposition. A validation error may include a bounded observation derived from the failed generation. Raw failed text stays private. In the earlier export 14 of 15 JSON errors reached 1,024 output tokens. The export cannot establish why each generation failed. Pacing addresses the separate 429 responses.
+
+Navigation uses runs of personally observed tiles and the engine already plans routes. The export has no per-task reasoning breakdown that would attribute token use to decoding coordinates. Destination suggestions are deferred pending matched-context measurements.

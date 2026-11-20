@@ -76,3 +76,65 @@ def test_roster_controls_inactive_shortcuts_and_busy_guard():
             assert not e.memory["stan"].inspected_slots
         finally:
             pg.quit()
+
+
+def test_strict_contract_and_model_controls(tmp_path):
+    import asyncio
+    import pytest
+    from jsonschema import validate
+    from liminal_loop.llm.actions import parse_action
+    from liminal_loop.llm.provider import ProviderError
+    env = dict(CONTROLLER_MODE="llm", GROQ_API_KEY="offline-secret")
+    settings = Settings.load(tmp_path / "missing", env)
+
+    def reply(request):
+        body = json.loads(request.content)
+        assert body["reasoning_effort"] == "low" and body["max_completion_tokens"] == 1024
+        fmt = body["response_format"]
+        assert fmt["type"] == "json_schema" and fmt["json_schema"]["strict"]
+        for action in [dict(action="wait"), dict(action="move_to", target=[3, 4]),
+                       dict(action="inspect", object_id="fixture"), dict(action="interact", object_id="door"),
+                       dict(action="speak", message="Hello"), dict(action="interact", object_id="terminal",
+                                                                  input=dict(slot=0, letter="V"))]:
+            wrapped = {"proposal": action}
+            validate(wrapped, fmt["json_schema"]["schema"])
+            assert parse_action(json.dumps(wrapped), "", wrapped=True) == action
+        return httpx.Response(400, headers={"x-request-id": "req_123"},
+                              json={"error": {"code": "json_validate_failed", "type": "invalid_request_error",
+                                              "failed_generation": '{"message":"offline-secret'}})
+
+    with pytest.raises(ProviderError) as caught:
+        asyncio.run(GroqProvider(settings, httpx.MockTransport(reply)).complete([]))
+    exc = caught.value
+    assert exc.category == "json_validate_failed" and exc.details["request_id"] == "req_123"
+    assert exc.details["http_status"] == 400 and "inside a string" in str(exc)
+    assert env["GROQ_API_KEY"] not in str(exc)
+    for override in [dict(LLM_REASONING_EFFORT="none"), dict(LLM_RESPONSE_FORMAT="invalid"),
+                     dict(LLM_MODEL="other", LLM_REASONING_EFFORT="low"),
+                     dict(LLM_MODEL="other", LLM_RESPONSE_FORMAT="json_schema")]:
+        with pytest.raises(ValueError):
+            Settings.load(tmp_path / "missing", env | override)
+    other = Settings.load(tmp_path / "missing", env | dict(LLM_MODEL="other"))
+    assert (other.reasoning_effort, other.response_format) == ("default", "json_object")
+
+
+def test_comparison_counts_world_rejections_and_failed_usage():
+    import runpy
+    from pathlib import Path
+    measure = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tools/compare_decisions.py"))["measure"]
+    actions = iter([{"action": "wait"}, {"action": "inspect", "object_id": "unknown"}])
+    def reply(req):
+        action = next(actions, None)
+        if action is None:
+            return httpx.Response(400, json={"error": {"code": "json_validate_failed"}, "usage": {"total_tokens": 5}})
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(action)}}],
+                                         "usage": {"total_tokens": 10}})
+    e = Engine(active_agents=["jay"])
+    s = Settings(min_interval=0, max_retries=0)
+    e.controllers.update(groq_controllers(s, e.profiles, GroqProvider(s, httpx.MockTransport(reply))))
+    try:
+        report = measure(e, 3)
+        assert (report["requests"], report["accepted_actions"], report["world_rejections"], report["json_failures"]) == (3,1,1,1)
+        assert report["reported_tokens_per_accepted"] == 25
+    finally:
+        e.scheduler.close()

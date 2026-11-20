@@ -125,6 +125,12 @@ def sections(engine, agent, view, tab):
         def reported(value):
             return "unreported" if value is None else str(value)
 
+        latest_error = next((r for r in reversed(history) if r.get("http_status")), None)
+        provider_error = []
+        if latest_error:
+            r = latest_error
+            provider_error = [f'{r["agent"]} · HTTP {r["http_status"]} · {r.get("code") or r["category"]}',
+                              r.get("request_id") or "Request ID unavailable", r["explanation"], r["status"]]
         attempts = []
         for r in reversed(history):
             line = f'#{r["sequence"]} {r["agent"]} · {r["provider"]}/{r["model"]} · {r["status"]}'
@@ -145,6 +151,7 @@ def sections(engine, agent, view, tab):
         return [
             ("Controller", [d["controller"], f'{d.get("provider", "Local")} · {d.get("model", "Deterministic")}']),
             ("Request state", [d["state"], f'Next request eligible in {d.get("wait_seconds", 0):.1f}s', f'Reasoning effort · {d.get("reasoning_effort", "unavailable")}']),
+            ("Latest provider error", provider_error),
             ("Experiment", [f'{summary["active_count"]} active · {g["requests"]} requests · {g["provider_errors"]} provider errors',
                             f'{g["input_tokens"]} input · {g["output_tokens"]} output · {g["total_tokens"]} total',
                             f'{summary["elapsed_seconds"]:.0f}s elapsed · {summary["average_tpm"]:.0f} historical avg TPM']),
