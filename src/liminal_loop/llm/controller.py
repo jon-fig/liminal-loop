@@ -170,6 +170,13 @@ class LLMController:
                     async with asyncio.timeout(s.timeout):
                         reply = await self.provider.complete(messages)
                     d.account(reply.usage, record)
+                    record["finish_reason"] = reply.finish_reason
+                    if reply.finish_reason != "stop":
+                        record["category"] = "output_length" if reply.finish_reason == "length" else "incomplete_completion"
+                        raise DecisionError(f"Groq completion ended with {reply.finish_reason}.")
+                    if not reply.content:
+                        record["category"] = "missing_content"
+                        raise DecisionError("Groq returned no action content.")
                     action = parse_action(reply.content, s.api_key, wrapped=s.response_format == "json_schema")
                 except asyncio.CancelledError:
                     d.cancelled += 1
@@ -182,10 +189,12 @@ class LLMController:
                     if isinstance(exc, ProviderError):
                         d.provider_errors += 1
                         self.gate.defer(exc.retry_after)
+                        d.account(exc.usage, record)
+                        record.update(exc.details, explanation=str(exc), retryable=exc.retryable)
                         record.update(category=exc.category, retry_after=exc.retry_after, limits=exc.limits)
                         retry = exc.retryable
                     else:
-                        record["category"] = "invalid_action"
+                        record["category"] = record["category"] or ("malformed_json" if "invalid action JSON" in str(exc) else "invalid_action")
                         d.invalid_responses += 1
                         retry = True
                         messages = messages[:2] + [dict(role="user", content="Return one complete JSON action using the listed shapes.")]

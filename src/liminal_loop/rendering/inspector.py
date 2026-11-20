@@ -132,6 +132,11 @@ def sections(engine, agent, view, tab):
                 line += f' · {r["latency"]:.2f}s'
             line += f' · {r["action"] or r["category"] or "pending"}'
             attempts.append(line)
+            if r.get("http_status"):
+                attempts.append(f'HTTP {r["http_status"]} · {r.get("code") or r["category"]} · {r.get("request_id") or "ID unavailable"}')
+                attempts.append(r["explanation"])
+            if r.get("finish_reason"):
+                attempts.append(f'Finish · {r["finish_reason"]}')
             attempts.append(" / ".join(str(r[k]) if r[k] is not None else "–"
                                        for k in ("input_tokens", "output_tokens", "total_tokens")) + " in/out/total")
             if r.get("delay") or r.get("retry_after"):
