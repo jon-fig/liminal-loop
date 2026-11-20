@@ -43,24 +43,36 @@ def draw(name):
             r((0,0,31,31),fill="#607878")
             for x in (2,5,26,29): l((x,0,x,31),fill="#a9ad91")
             for y in (6,22): l((14,y,16,y+2,18,y),fill="#83918a")
-        elif name in ("wall","light","board","sign"):
+        elif name in ("wall","light","board","sign","terminal","painting"):
             r((0,0,31,31),fill="#434f4b"); r((0,4,31,24),fill="#969f8f")
             r((0,15,31,23),fill="#65776c"); l((0,14,31,14),fill="#c6c5aa")
             r((0,26,31,28),fill="#364743")
             if name=="light":
                 r((3,6,28,11),fill=ink); r((5,7,26,9),fill="#fff1bf")
             if name=="board":
-                r((2,5,29,22),fill="#644c3c"); r((4,7,27,20),fill="#aa8760")
-                for x,y in [(5,9),(14,8),(20,12)]: r((x,y,x+5,y+6),fill="#e0dabb")
+                r((2,5,29,22),fill="#644c3c"); r((4,7,27,20),fill="#ab9877")
+                r((10,7,21,20),fill="#e1dec5")
+                for y in (10,12,15,17): l((12,y,19,y),fill="#888e7a")
+            if name=="painting":
+                r((1,2,30,25),fill="#584535"); r((2,3,29,24),outline="#d2b37c")
+                r((4,5,27,21),fill="#a8c4b2"); r((4,15,27,21),fill="#789164")
+                r((16,10,18,19),fill="#76583e"); e((10,5,23,13),fill="#486b53")
+                l((18,10,16,12,19,14,17,16),fill="#debf68")
+                for x in (8,23):
+                    e((x,13,x+2,15),fill="#e2b68d"); l((x+1,16,x+1,19),fill="#ae805e",width=2)
             if name=="sign":
                 r((2,6,29,18),fill="#355a56"); label(7,6,"B  >", "#f1e9cb")
-        elif name in ("desk","letter"):
+            if name=="terminal":
+                r((2,2,29,26),fill=ink); r((4,4,27,18),fill="#87c7a7")
+                r((6,6,25,16),fill="#284e49")
+                for x in (8,11,16,20,23): l((x,13,x+1,13),fill="#e4d5a6")
+                for x in range(6,27,4): r((x,21,x+1,23),fill="#c5c5a6")
+        elif name=="desk":
             r((1,8,30,28),fill=ink); r((0,6,31,24),fill="#b59775")
             l((1,7,30,7),fill="#d7bc91"); r((7,2,23,15),fill="#464e46")
             r((9,4,21,12),fill="#89aa98"); l((10,6,18,6),fill="#c1d3b3")
             r((12,15,19,17),fill=ink); r((9,19,22,22),fill="#ded8bd")
             l((10,20,20,20),fill="#8b9181")
-            if name=="letter": r((1,15,7,21),fill="#fcdf99"); l((2,17,6,17),fill="#a58a63")
         elif name=="chair":
             l((15,20,15,28),fill=ink,width=3); l((7,28,24,28),fill=ink,width=2)
             r((7,8,24,21),fill=ink); r((9,9,22,18),fill="#4d7271")
@@ -95,7 +107,7 @@ def draw(name):
         elif name=="collision": r((0,0,31,31),fill="#c15f65")
     tile(name, paint)
 
-for n in "carpet carpet2 hall terrazzo wall light board sign desk letter chair file printer books plant bin door_locked door_closed door_open collision partition bench runner".split(): draw(n)
+for n in "carpet carpet2 hall terrazzo wall light board sign desk painting chair file printer books plant bin door_locked door_closed door_open collision partition bench runner terminal".split(): draw(n)
 atlas.save(ROOT/"tilesets/office.png")
 def save(path, data): path.write_text(json.dumps(data,indent=2)+"\n")
 tiles = [dict(id=i, type=n) for i, n in enumerate(names)]
@@ -127,20 +139,25 @@ for y in range(1,H-1):
 for x in (30,35):
     for y in range(4,10):
         put("Floors",x,y,"runner")
-for x,y,n in [(4,8,"light"),(9,8,"board"),(14,8,"light"),(22,5,"sign"),(32,3,"light"),(18,12,"sign")]: put("Walls",x,y,n)
+for x,y,n in [(4,8,"light"),(9,8,"painting"),(14,8,"light"),(22,5,"board"),(32,3,"terminal"),(18,12,"sign")]: put("Walls",x,y,n)
 def prop(x,y,n):
     put("Furniture",x,y,n); put("Collision",x,y,"collision")
 for x,y in [(5,12),(10,12),(5,16),(10,16)]:
-    prop(x,y,"letter" if (x,y)==(5,12) else "desk"); prop(x,y+1,"chair")
+    prop(x,y,"desk"); prop(x,y+1,"chair")
 for x,y,n in [(2,9,"plant"),(3,9,"books"),(4,9,"books"),(12,9,"file"),(13,9,"file"),(16,10,"printer"),(17,10,"bin"),(2,18,"file"),(16,19,"plant"),(28,4,"plant"),(37,4,"plant"),(37,13,"books"),(30,13,"bench"),(31,13,"bench"),(34,13,"bench"),(35,13,"bench"),(32,13,"plant")]: prop(x,y,n)
 objects=[]
-def obj(id,kind,x,y,gid=None):
+def obj(id,kind,x,y,gid=None,door=None):
     o=dict(id=len(objects)+1,name=id,type=kind,x=x*32,y=(y+bool(gid))*32,width=32,height=32,rotation=0,visible=True)
     if gid:o["gid"]=names.index(gid)+1
+    if door:o["properties"]=[dict(name="door",type="string",value=door)]
     objects.append(o)
 for id,x,y in [("jay",7,14),("mark",8,14),("stan",9,14)]: obj(id,"spawn",x,y)
-for id,x,y in [("letter",5,12),("carbon",16,10),("roster",9,8),("directory",22,5)]: obj(id,"document",x,y)
+obj("release_record","document",16,10)
+obj("eden_painting","painting",9,8)
+obj("metal_wings","document",22,5)
+obj("hangman_terminal","terminal",32,3)
 for id,x in [("left",30),("right",35)]: obj(id,"door",x,3,"door_locked")
+for door,x in [("left",30),("right",35)]: obj(door+"_exit","exit",x,2,door=door)
 obj("west_threshold","passage",18,14)
 obj("east_threshold","passage",27,7)
 regions = []

@@ -1,27 +1,23 @@
 {
-  "letter": {
-    "name": "Unsigned letter",
-    "description": "Folded twice, left beside a sleeping terminal.",
-    "content": "I filed my account of the meeting. If yours reads differently, keep both copies.",
-    "clue": "The writer asks that differing accounts both be kept."
+  "eden_painting": {
+    "name": "Garden painting",
+    "description": "A small oil painting of the Garden of Eden hangs in a brass frame.",
+    "content": "Two people rest beneath a fruit tree beside still water. A serpent sleeps along a branch. The brass plate reads In The Garden of Eden.",
+    "clue": "The painting depicts the Garden of Eden."
   },
-  "carbon": {
-    "name": "Carbon copy",
-    "description": "The last sheet in the output tray.",
-    "content": "Distribution requested three copies. None of the recipients received the same page.",
-    "clue": "Three copies were requested, and the pages differed."
+  "metal_wings": {
+    "name": "Metal Wings",
+    "description": "A single sheet held flat behind glass.",
+    "content": "A declaration of devotion, repeated like a chant. A psychedelic anthem from the summer of 1968."
   },
-  "roster": {
-    "name": "Shift notice",
-    "description": "A yellowing notice on the north board.",
-    "content": "At the end of shift, wait for the other desks to report. An empty chair cannot countersign.",
-    "clue": "The desks are asked to report before the end of shift."
+  "release_record": {
+    "name": "Redacted record",
+    "description": "Opaque black bars cover every field except the date.",
+    "content": "June 14, 1968"
   },
-  "directory": {
-    "name": "Transfer directory",
-    "description": "Someone has polished the arrow.",
-    "content": "Records west. Joint review east. Please arrive together.",
-    "clue": "The directory directs staff to arrive together."
+  "hangman_terminal": {
+    "name": "Hangman Terminal",
+    "description": "An amber cursor blinks above six worn letter keys and a row of fault lamps."
   },
   "left": {
     "name": "LEFT DOOR",

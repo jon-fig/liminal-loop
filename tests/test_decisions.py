@@ -35,11 +35,11 @@ class MovementTests(unittest.TestCase):
         hidden_wall = self.move((35, 0))
         self.assertEqual(hidden_floor, hidden_wall)
         self.assertFalse(hidden_floor.ok)
-        for key in ("absent", "carbon", "left", ["letter"]):
+        for key in ("absent", "release_record", "left", ["eden_painting"]):
             self.assertFalse(self.e.act("jay", {"action": "inspect", "object_id": key}).ok)
-        self.e.positions["jay"] = (5, 11)
+        self.e.positions["jay"] = (9, 9)
         self.e.profiles["jay"]["vision_radius"] = 0
-        self.assertFalse(self.e.act("jay", {"action": "interact", "object_id": "letter"}).ok)
+        self.assertFalse(self.e.act("jay", {"action": "interact", "object_id": "eden_painting"}).ok)
         self.assertFalse(self.e.act("jay", {}).ok)
 
     def test_visible_goal_cannot_use_an_unseen_detour(self):
@@ -82,15 +82,15 @@ class MovementTests(unittest.TestCase):
         self.assertTrue(self.move((7, 10)).observation["arrived"])
 
     def test_newly_visible_document_interrupts_with_a_fresh_observation(self):
-        self.assertNotIn("carbon", self.e.memory["jay"].locations)
+        self.assertNotIn("release_record", self.e.memory["jay"].locations)
         target = (13, 11)
         result = self.move(target)
         self.assertTrue(result.ok)
         self.assertFalse(result.observation["arrived"])
         self.assertEqual(result.observation["status"], "interrupted")
         ctx = self.e.context("jay")
-        self.assertIn("carbon", {o["id"] for o in ctx.observation["objects"]})
-        self.assertNotIn("carbon", ctx.knowledge["documents"])
+        self.assertIn("release_record", {o["id"] for o in ctx.observation["objects"]})
+        self.assertNotIn("release_record", ctx.knowledge["documents"])
         self.assertNotIn(target, self.e.memory["jay"].visited_tiles)
 
     def test_crossing_threshold_records_room_for_actor_only(self):

@@ -51,7 +51,7 @@
     },
     {
       "id": 9,
-      "type": "letter"
+      "type": "painting"
     },
     {
       "id": 10,
@@ -118,6 +118,10 @@
     {
       "id": 22,
       "type": "runner"
+    },
+    {
+      "id": 23,
+      "type": "terminal"
     }
   ]
 }

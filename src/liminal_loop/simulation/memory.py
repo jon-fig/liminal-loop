@@ -1,4 +1,5 @@
 """Individual discoveries and autobiographical entries kept across office resets."""
+from collections import deque
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Protocol
@@ -9,6 +10,7 @@ from .perception import Observation
 
 @dataclass
 class AgentMemory:
+    inspections: dict[str, dict] = field(default_factory=dict)
     documents: dict[str, str] = field(default_factory=dict)
     clues: dict[str, str] = field(default_factory=dict)
     visited_rooms: list[str] = field(default_factory=list)
@@ -17,6 +19,9 @@ class AgentMemory:
     locations: dict[str, Point] = field(default_factory=dict)
     known_exits: dict[str, Point] = field(default_factory=dict)
     entries: list[dict] = field(default_factory=list)
+    placements: dict[tuple[int, str], bool] = field(default_factory=dict)
+    inspected_slots: dict[int, str] = field(default_factory=dict)
+    heard: deque = field(default_factory=lambda: deque(maxlen=8))
 
     def learn(self, view: Observation, tick: int, cycle: int) -> bool:
         """Update only what this agent sensed. Unseen terrain retains its last known state."""
@@ -46,12 +51,24 @@ class AgentMemory:
         if "clue" in document:
             self.clues[key] = document["clue"]
 
+    def remember_placement(self, slot, letter, correct, tick, cycle):
+        if (slot, letter) not in self.placements:
+            self.placements[slot, letter] = correct
+            self.entries.append(dict(kind="placement", slot=slot, letter=letter,
+                                     correct=correct, tick=tick, cycle=cycle))
+
+    def hear(self, event):
+        self.heard.append(dict(speaker=event["speaker"], message=event["message"][:400],
+                               tick=event["tick"], cycle=event["cycle"]))
+
     def knowledge(self):
         """A detached, serializable snapshot for a controller or inspector."""
-        return dict(documents=dict(self.documents), clues=dict(self.clues),
+        return dict(inspections=deepcopy(self.inspections), documents=dict(self.documents), clues=dict(self.clues),
                     visited_rooms=list(self.visited_rooms), visited_tiles=sorted(self.visited_tiles),
                     walkable=sorted(self.walkable), locations=dict(self.locations),
-                    known_exits=dict(self.known_exits))
+                    known_exits=dict(self.known_exits), inspected_slots=dict(self.inspected_slots),
+                    heard=deepcopy(list(self.heard)),
+                    placements=[dict(slot=s, letter=l, correct=ok) for (s, l), ok in self.placements.items()])
 
 
 class MemoryStore(Protocol):

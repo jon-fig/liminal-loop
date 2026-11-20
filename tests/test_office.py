@@ -77,17 +77,21 @@ class OfficeTests(unittest.TestCase):
         self.assertIn((30,2), self.e.visible("jay"))
         self.walk((30,3))
         self.assertFalse(self.use("left").ok)
-        self.walk((30,2))
+        self.walk((30,4))
         self.assertTrue(self.use("left").ok)
-        self.assertNotIn((30,4), self.e.visible("jay"))
+        self.assertNotIn((30,2), self.e.visible("jay"))
+        self.assertTrue(self.use("left").ok)
+        self.walk((30,2))
+        self.assertEqual(self.e.escaped["jay"]["exit"], "left")
+        self.assertFalse(self.use("left").ok)
 
     def test_wall_hides_document_in_adjacent_office(self):
         self.walk((21, 10))
-        carbon = self.e.map.fixtures["carbon"]
-        self.assertLess(distance(self.e.positions["jay"], carbon.pos), self.e.config["vision_radius"])
-        self.assertNotIn(carbon.id, [obj["id"] for obj in self.e.observe("jay")["objects"]])
+        record = self.e.map.fixtures["release_record"]
+        self.assertLess(distance(self.e.positions["jay"], record.pos), self.e.config["vision_radius"])
+        self.assertNotIn(record.id, [obj["id"] for obj in self.e.observe("jay")["objects"]])
         self.walk((17, 12))
-        self.assertIn(carbon.id, [obj["id"] for obj in self.e.observe("jay")["objects"]])
+        self.assertIn(record.id, [obj["id"] for obj in self.e.observe("jay")["objects"]])
 
     def test_vision_radius_and_wall(self):
         self.walk((29,4))
@@ -99,8 +103,8 @@ class OfficeTests(unittest.TestCase):
 
     def test_inspect_and_reset(self):
         spawns = self.e.positions.copy()
-        self.assertFalse(self.use("carbon","inspect").ok)
-        for pos, key in [((5,11),"letter"), ((9,9),"roster"), ((15,10),"carbon")]:
+        self.assertFalse(self.use("release_record","inspect").ok)
+        for pos, key in [((9,9),"eden_painting"), ((15,10),"release_record"), ((22,6),"metal_wings")]:
             self.walk(pos)
             info = self.use(key,"inspect").observation
             self.assertEqual(info["id"], key)
@@ -114,7 +118,7 @@ class OfficeTests(unittest.TestCase):
         self.assertEqual(self.e.positions, spawns)
         self.assertFalse(self.e.puzzle.signals)
         self.assertEqual(set(self.e.doors.values()), {Door.LOCKED})
-        self.assertEqual(set(self.e.notes["jay"]), {"letter","roster","carbon"})
+        self.assertEqual(set(self.e.notes["jay"]), {"eden_painting","metal_wings","release_record"})
         self.assertFalse(self.e.notes["mark"])
 
     def test_puzzle_hook_and_scheduler(self):

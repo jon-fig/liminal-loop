@@ -12,6 +12,61 @@ from liminal_loop.simulation.engine import Door, Engine
 
 @unittest.skipUnless(importlib.util.find_spec("pygame"), "Pygame is required for the viewer")
 class ViewerTest(unittest.TestCase):
+    def test_remote_keyboard_failure_solve_both_exits_fade_and_fresh_restart(self):
+        with patch.dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy"):
+            import pygame as pg
+            from liminal_loop.rendering.viewer import Viewer
+
+            pg.init()
+            self.addCleanup(pg.quit)
+            e = Engine()
+            ui = Viewer(e)
+            ui.screen = pg.display.set_mode((640, 480), pg.RESIZABLE)
+            ui.fit()
+            ui.key(pg.K_t)
+            box, slots, keys = ui.terminal.layout()
+            self.assertTrue(ui.screen.get_rect().contains(box))
+            for i in range(6):
+                ui.click(slots[i].center, 1)
+                ui.click(keys[-1].center, 1)
+            self.assertEqual((e.cycle, e.tick), (2, 0))
+            ui.key(pg.K_RIGHT)
+            ui.key(pg.K_LEFT)
+            ui.draw()
+            for letter in "INAGADDADAVIDA":
+                ui.key(pg.key.key_code(letter.lower()))
+            self.assertEqual(set(e.doors.values()), {Door.CLOSED})
+            self.assertTrue(all(not m.placements for m in e.memory.values()))
+            ui.key(pg.K_ESCAPE)
+            self.assertIsNone(ui.terminal)
+            for number, agent, x in [(pg.K_1, "jay", 30), (pg.K_2, "mark", 35), (pg.K_3, "stan", 30)]:
+                e.positions[agent] = (x, 4)
+                ui.key(number)
+                if agent != "stan":
+                    ui.key(pg.K_f)
+                ui.key(pg.K_w)
+                ui.key(pg.K_w)
+                self.assertIn(agent, e.escaped)
+            self.assertTrue(e.complete)
+            with patch.object(pg.time, "get_ticks", return_value=10) as clock:
+                ui.draw()
+                before = ui.screen.get_at((0, 0))[0]
+                clock.return_value = 450
+                ui.draw()
+                self.assertLess(ui.screen.get_at((0, 0))[0], before)
+                clock.return_value = 1000
+                ui.draw()
+                self.assertEqual(tuple(ui.screen.get_at((0, 0)))[:3], (8, 13, 14))
+            ui.key(pg.K_n)
+            ui.key(pg.K_SPACE)
+            ui.key(pg.K_i)
+            ui.draw()
+            self.assertTrue(ui.review_complete)
+            self.assertFalse(e.scheduler.running)
+            ui.key(pg.K_RETURN)
+            self.assertEqual((e.cycle, e.tick), (1, 0))
+            self.assertFalse(e.escaped or e.scheduler.running)
+
     def test_dummy_display(self):
         with patch.dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy"):
             import pygame
@@ -42,8 +97,8 @@ class ViewerTest(unittest.TestCase):
             pygame.init()
             self.addCleanup(pygame.quit)
             e = Engine()
-            e.positions.update(jay=(5, 11), mark=(35, 4))
-            content = e.act("jay", dict(action="inspect", object_id="letter")).observation["content"]
+            e.positions.update(jay=(9, 9), mark=(35, 4))
+            content = e.act("jay", dict(action="inspect", object_id="eden_painting")).observation["content"]
             e.act("jay", dict(action="speak", message="Jay's private test message"))
             mark = e.context("mark")
             before = deepcopy((e.memory, e.recent, e.conversation, e.positions, e.doors, e.tick))

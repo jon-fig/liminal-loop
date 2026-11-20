@@ -1,4 +1,4 @@
-"""Read-only Overseer inspection. Only the Office tab combines multiple agents' data."""
+"""Read-only agent records and Overseer diagnostics."""
 import json
 from dataclasses import asdict
 from functools import lru_cache
@@ -11,7 +11,7 @@ DIM = "#abc0b7"
 ACCENT = "#e9c483"
 RULE = "#405451"
 SELECTED = "#3c5551"
-TABS = ("Identity", "Perception", "Knowledge", "Memory", "Activity", "Office")
+TABS = ("Identity", "Perception", "Knowledge", "Memory", "Activity", "Office", "Puzzle", "LLM", "Agents", "Prompt")
 
 
 def display_name(identifier):
@@ -24,6 +24,9 @@ def event_text(event):
         return prefix + "Entered " + display_name(event["room"])
     if event["kind"] == "read_document":
         return prefix + "Read " + event["object_id"]
+    if event["kind"] == "placement":
+        outcome = "accepted" if event["correct"] else "rejected"
+        return prefix + f'Slot {event["slot"]} {outcome} {event["letter"]}'
     if event["kind"] == "speech":
         return prefix + f'{event["speaker"].capitalize()} said “{event["message"]}”'
     return prefix + str(event["message"])
@@ -34,6 +37,9 @@ def sections(engine, agent, view, tab):
     profile = engine.profiles[agent]
     memory = engine.memory[agent]
     activity = engine.activity[agent]
+    if tab == "Agents":
+        return [(p["name"], [("Active" if a in engine.profiles else "Inactive"), p["personality"]["summary"]])
+                for a, p in engine.roster.items()]
     if tab == "Identity":
         traits = profile["personality"]
         return [
@@ -58,6 +64,9 @@ def sections(engine, agent, view, tab):
         return [
             ("Discovered documents", [f"{key} — {content}" for key, content in memory.documents.items()]),
             ("Known clues", [f"{key} — {clue}" for key, clue in memory.clues.items()]),
+            ("Own terminal discoveries", [f'{s} · {l} · {"accepted" if ok else "rejected"}'
+                                            for (s, l), ok in memory.placements.items()]),
+            ("Slots seen on inspection", [f'{s} · {l}' for s, l in memory.inspected_slots.items()]),
             ("Visited rooms", [display_name(room) for room in memory.visited_rooms]),
             ("Discovered objects", [f"{key}  ·  {pos}" for key, pos in memory.locations.items()]),
             ("Navigation", [f"{len(memory.visited_tiles)} tiles visited · {len(memory.walkable)} remembered as walkable"]),
@@ -66,15 +75,97 @@ def sections(engine, agent, view, tab):
         return [
             ("Memories retained across resets", [event_text(event) for event in reversed(memory.entries)]),
             ("Recent events this cycle", [event_text(event) for event in reversed(engine.recent[agent])]),
+            ("Remembered speech", [event_text(dict(kind="speech", **event)) for event in reversed(memory.heard)]),
         ]
     if tab == "Activity":
         return [
             ("Controller", [type(engine.controllers[agent]).__name__]),
             ("State", [activity.state]),
-            ("Next scheduled agent", [engine.scheduler.next_agent.capitalize()]),
+            ("Next scheduled agent", [(engine.scheduler.next_agent or "None").capitalize()]),
             ("Current destination", [str(activity.destination)] if activity.destination else []),
             ("Last requested action", [json.dumps(activity.last_action)] if activity.last_action else []),
             ("Last completed result", [json.dumps(asdict(activity.last_result))] if activity.last_result else []),
+        ]
+    if tab == "Puzzle":
+        p = engine.puzzle.public()
+        return [
+            ("Hangman Terminal", [p["pattern"], f'{p["status"].title()} · {p["mistakes_remaining"]} mistakes left',
+                                  "T opens the Overseer keyboard."]),
+            ("Exit doors", [f'{k.title()} · {state.value}' for k, state in engine.doors.items()]),
+            ("Escaped", [f'{a.title()} · {r["exit"]} · cycle {r["cycle"]}, decision {r["decision"]}'
+                         for a, r in engine.escaped.items()]),
+            ("Correct slots", [f'{s} · {p["correct"][s]} · {a.title()}' for s, a in sorted(engine.placed_by.items())]),
+            ("Recent attempts", [f'C{t["cycle"]} · {t["actor"].title()} · slot {t.get("slot", "–")} '
+                                 f'{t.get("letter", "")} · {t["outcome"]}' for t in reversed(engine.attempts)]),
+            ("Cycle records", [f'C{c["cycle"]} · {c["status"]} · {c["pattern"]}' for c in reversed(engine.cycle_history)]),
+        ]
+    if tab == "Prompt":
+        diagnostics = engine.scheduler.diagnostics(agent)
+        messages = diagnostics.get("prompt", [])
+        if not messages:
+            count = diagnostics.get("prompt_characters", 0)
+            note = f"{count} characters exceeds the inspection limit." if count else "No request yet."
+            return [("Last outbound prompt", [note])]
+        system, _, identity = messages[0]["content"].partition("\nYour identity: ")
+        observation = messages[1]["content"]
+        sizes = sorted(((len(json.dumps(v, separators=(",", ":"), ensure_ascii=False)), k)
+                        for k, v in json.loads(observation).items()), reverse=True)
+        return [("Observation sections · characters", [f"{k} · {n}" for n, k in sizes]),
+                (f"System rules · {len(system)} chars", [system]),
+                (f"Identity · {len(identity)} chars", [identity]),
+                (f"User observation · {len(observation)} chars", [observation]),
+                ("Retry instruction", [m["content"] for m in messages[2:]])]
+    if tab == "LLM":
+        summary = engine.summary()
+        g = summary["llm"]
+        d = summary["agents"][agent]
+        history = d.get("history", [])
+        last = history[-1] if history else {}
+        average = d.get("average")
+        def reported(value):
+            return "unreported" if value is None else str(value)
+
+        latest_error = next((r for r in reversed(history) if r.get("http_status")), None)
+        provider_error = []
+        if latest_error:
+            r = latest_error
+            provider_error = [f'{r["agent"]} · HTTP {r["http_status"]} · {r.get("code") or r["category"]}',
+                              r.get("request_id") or "Request ID unavailable", r["explanation"], r["status"]]
+        attempts = []
+        for r in reversed(history):
+            line = f'#{r["sequence"]} {r["agent"]} · {r["provider"]}/{r["model"]} · {r["status"]}'
+            if r["latency"] is not None:
+                line += f' · {r["latency"]:.2f}s'
+            line += f' · {r["action"] or r["category"] or "pending"}'
+            attempts.append(line)
+            if r.get("http_status"):
+                attempts.append(f'HTTP {r["http_status"]} · {r.get("code") or r["category"]} · {r.get("request_id") or "ID unavailable"}')
+                attempts.append(r["explanation"])
+            if r.get("finish_reason"):
+                attempts.append(f'Finish · {r["finish_reason"]}')
+            attempts.append(" / ".join(str(r[k]) if r[k] is not None else "–"
+                                       for k in ("input_tokens", "output_tokens", "total_tokens")) + " in/out/total")
+            if r.get("delay") or r.get("retry_after"):
+                attempts.append(f'Retry delay {r.get("delay") or r["retry_after"]}s')
+            attempts.extend(f'{k} · {v}' for k, v in r.get("limits", {}).items())
+        return [
+            ("Controller", [d["controller"], f'{d.get("provider", "Local")} · {d.get("model", "Deterministic")}']),
+            ("Request state", [d["state"], f'Next request eligible in {d.get("wait_seconds", 0):.1f}s', f'Reasoning effort · {d.get("reasoning_effort", "unavailable")}']),
+            ("Latest provider error", provider_error),
+            ("Experiment", [f'{summary["active_count"]} active · {g["requests"]} requests · {g["provider_errors"]} provider errors',
+                            f'{g["input_tokens"]} input · {g["output_tokens"]} output · {g["total_tokens"]} total',
+                            f'{summary["elapsed_seconds"]:.0f}s elapsed · {summary["average_tpm"]:.0f} historical avg TPM']),
+            ("Selected agent", [f'{d.get("requests",0)} attempted · {d.get("successful",0)} successful',
+                                f'{d.get("failed",0)} failed · {d.get("cancelled",0)} cancelled',
+                                f'{d.get("usage_reports",0)} usage reports · {d.get("total_tokens",0)} total',
+                                f'{d.get("input_tokens",0)} input · {d.get("output_tokens",0)} output',
+                                f'Average per reported success · {average:.1f}' if average is not None else "Average unavailable",
+                                f'Last input/output · {reported(last.get("input_tokens"))} / {reported(last.get("output_tokens"))}',
+                                f'Cached input · {reported(d.get("cached_tokens"))} · reasoning output · {reported(d.get("reasoning_tokens"))}',
+                                f'{d.get("provider_errors",0)} provider errors · {d.get("invalid_responses",0)} invalid actions']),
+            ("Last model action", [json.dumps(d["last_action"])] if d.get("last_action") else []),
+            ("Recent errors", list(reversed(d.get("errors", [])))),
+            ("Recent requests", attempts),
         ]
     conversation = []
     for event in reversed(engine.conversation):
@@ -142,6 +233,12 @@ class Inspector:
                 self.select_tab(i)
         return None
 
+    @staticmethod
+    def roster_buttons(rect, engine):
+        top = 69 + 26*((len(TABS)+2)//3)
+        boxes = Inspector.buttons(rect, len(engine.roster)+1, top, 1)
+        return list(zip([*engine.roster, None], boxes))
+
     def draw(self, screen, rect, engine, agent, view):
         screen.set_clip(rect)
         screen.fill(PANEL, rect)
@@ -156,11 +253,21 @@ class Inspector:
 
         for i, box in enumerate(self.buttons(rect, len(ids), 27, len(ids))):
             profile = engine.profiles[ids[i]]
-            button(box, f'{i+1}  {profile["name"]}', ids[i] == agent, profile["color"])
+            button(box, f'{list(engine.roster).index(ids[i])+1}  {profile["name"]}', ids[i] == agent, profile["color"])
         for i, box in enumerate(self.buttons(rect, len(TABS), 59, 3)):
             button(box, TABS[i], i == self.tab, INK)
 
-        body = pg.Rect(rect.x+12, rect.y+122, max(1, rect.w-24), max(1, rect.h-132))
+        body_top = 69 + 26*((len(TABS)+2)//3)
+        if TABS[self.tab] == "Agents":
+            for name, box in self.roster_buttons(rect, engine):
+                if name:
+                    status = "active" if name in engine.profiles else "inactive"
+                    label = f'[{"x" if name in self.selected else " "}] {name.title()} ({status})'
+                else:
+                    label = "Restart selected · clear all memories"
+                button(box, label, False, INK if engine.can_select_participants else DIM)
+            body_top += 104
+        body = pg.Rect(rect.x+12, rect.y+body_top, max(1, rect.w-24), max(1, rect.h-body_top-10))
         screen.set_clip(body)
         lines = []
         for title, values in sections(engine, agent, view, TABS[self.tab]):
