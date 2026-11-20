@@ -143,7 +143,7 @@ class LLMController:
 
     def diagnostics(self):
         d = self.stats
-        return {**vars(d), "history": list(d.history),
+        return {**vars(d), "wait_seconds": max(0, getattr(self.gate, "not_before", 0) - time.monotonic()), "history": list(d.history),
                 "average": d.successful_reported_tokens / d.successful_total_reports if d.successful_total_reports else None,
                 "errors": list(d.errors), "controller": type(self).__name__,
                 "provider": self.settings.provider, "reasoning_effort": self.settings.reasoning_effort, "model": self.settings.model}
