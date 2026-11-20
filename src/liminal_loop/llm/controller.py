@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from itertools import groupby
 
 from ..simulation.controller import DecisionContext
+from ..world.grid import neighbors, routes_from
 from .actions import parse_action
 from .provider import DecisionError, GroqProvider, Provider, ProviderError
 
@@ -18,7 +19,7 @@ One move can walk a complete known route. Choose a useful destination or fixture
 Investigate new fixtures. Compare current state with past inspections and use what you learned.
 Share relevant discoveries. If a question goes unanswered or an action makes no progress, consider another approach.
 Choose exactly one JSON action. Use these shapes:
-{"action":"move_to","target":[12,8]} plans a route on known walkable tiles. North decreases y.
+{"action":"move_to","target":[12,8]} plans a route on known walkable tiles. Targets are [x,y]. North decreases y. Frontiers border unseen space; approaches are reachable fixture positions within inspection range.
 {"action":"inspect","object_id":"..."} examines a visible fixture within one cardinal step.
 {"action":"interact","object_id":"..."} operates a nearby fixture, including opening a released door.
 For a letter terminal, add "input":{"slot":0,"letter":"V"} to interact. Inspect its display for rules.
@@ -52,8 +53,18 @@ def messages_for(context: DecisionContext, secret=""):
     events = v["recent_events"]
     visible = set(v["walkable"])
     known = set(k["walkable"])
+    allowed = known.difference(v["agents"].values())
+    reachable = routes_from(v["position"], allowed.__contains__)
+    observed = set(k["observed_tiles"])
+    frontiers = [p for p in reachable if p != v["position"] and any(n not in observed for n in neighbors(p))]
+    approaches = {}
+    for key, point in k["locations"].items():
+        options = {point, *neighbors(point)}
+        approach = next((p for p in reachable if p in options), None)
+        if approach is not None:
+            approaches[key] = approach
     personal = dict(cycle=context.cycle, position=v["position"], room=v["room"], visible_people=v["agents"],
-                    fixtures=v["objects"], adjacent_steps=list(v["exits"].values()),
+                    frontiers=frontiers[:8], approaches=approaches, fixtures=v["objects"], adjacent_steps=list(v["exits"].values()),
                     visible_walkable=runs(visible), remembered_walkable=runs(known-visible),
                     visited=runs(k["visited_tiles"]), known_exits=k["known_exits"],
                     known_fixtures=k["locations"], visited_rooms=k["visited_rooms"],

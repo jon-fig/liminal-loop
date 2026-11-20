@@ -38,6 +38,7 @@ class Movement:
     agent: str
     target: Point
     steps: deque[Point]
+    start: Point
 
 
 class Engine:
@@ -252,11 +253,18 @@ class Engine:
         allowed = self.memory[agent].walkable.difference(view["agents"].values())
         path = shortest_path(view["position"], target, allowed.__contains__) if target in allowed else None
         if path is None:
-            return self._finish(agent, Result(False, "No known clear route"))
+            if target not in self.memory[agent].observed_tiles:
+                reason, message = "destination_unknown", "You have not observed that destination."
+            elif target not in allowed:
+                reason, message = "destination_blocked", "That destination is remembered as blocked or visibly occupied."
+            else:
+                reason = "destination_not_reachable_with_known_map"
+                message = "No route connects you to that tile through known clear floor."
+            return self._finish(agent, Result(False, message, dict(reason=reason, position=view["position"])))
         if not path:
             data = dict(position=target, target=target, arrived=True, status="arrived")
             return self._finish(agent, Result(True, "Already there", data))
-        self.movement = Movement(agent, target, deque(path))
+        self.movement = Movement(agent, target, deque(path), view["position"])
         self.activity[agent].state = "Moving"
         self.activity[agent].destination = target
         return self.continue_move(view)
@@ -311,8 +319,10 @@ class Engine:
     def _end_move(self, reason, arrived, escape=None):
         move = self.movement
         self.movement = None
-        data = dict(position=self.positions[move.agent], target=move.target, arrived=arrived,
+        data = dict(start=move.start, position=self.positions[move.agent], target=move.target, arrived=arrived,
                     status="arrived" if arrived else "interrupted")
+        if not arrived:
+            data["reason"] = "route_interrupted"
         if escape:
             data.update(status="escaped", **escape)
         return self._finish(move.agent, Result(True, reason, data))
@@ -324,6 +334,8 @@ class Engine:
         activity.destination = None
         activity.state = "Awaiting decision"
         request = {k: deepcopy(action[k]) for k in ("action", "object_id", "target") if k in action}
+        if "reason" in result.observation:
+            request["reason"] = result.observation["reason"]
         self.recent_results[agent].append(dict(**request, ok=result.ok, message=result.message))
         if action.get("action") != "wait":
             self.log(agent, result.message, action=deepcopy(action), ok=result.ok)
