@@ -92,11 +92,17 @@ def test_strict_contract_and_model_controls(tmp_path):
         assert body["reasoning_effort"] == "low" and body["max_completion_tokens"] == 1024
         fmt = body["response_format"]
         assert fmt["type"] == "json_schema" and fmt["json_schema"]["strict"]
+        branches = fmt["json_schema"]["schema"]["properties"]["proposal"]["anyOf"]
+        tags = [tag for branch in branches for tag in branch["properties"]["action"]["enum"]]
+        assert sorted(tags) == ["inspect", "interact", "move_to", "speak", "wait"]
         for action in [dict(action="wait"), dict(action="move_to", target=[3, 4]),
                        dict(action="inspect", object_id="fixture"), dict(action="interact", object_id="door"),
                        dict(action="speak", message="Hello"), dict(action="interact", object_id="terminal",
                                                                   input=dict(slot=0, letter="V"))]:
-            wrapped = {"proposal": action}
+            wire_action = dict(action)
+            if action["action"] == "interact":
+                wire_action.setdefault("input", None)
+            wrapped = {"proposal": wire_action}
             validate(wrapped, fmt["json_schema"]["schema"])
             assert parse_action(json.dumps(wrapped), "", wrapped=True) == action
         return httpx.Response(400, headers={"x-request-id": "req_123"},
@@ -138,3 +144,19 @@ def test_comparison_counts_world_rejections_and_failed_usage():
         assert report["reported_tokens_per_accepted"] == 25
     finally:
         e.scheduler.close()
+
+
+def test_nullable_interaction_input_is_strict_wire_format_only():
+    import pytest
+    from liminal_loop.llm.actions import parse_action
+    from liminal_loop.simulation.controller import DecisionError
+
+    action = dict(action="interact", object_id="hangman_terminal")
+    assert parse_action(json.dumps(action), "") == action
+    with pytest.raises(DecisionError):
+        parse_action(json.dumps(dict(action, input=None)), "")
+    with pytest.raises(DecisionError):
+        parse_action(json.dumps({"proposal": action}), "", wrapped=True)
+    for invalid in [{}, {"slot": -1, "letter": "V"}, {"slot": 0, "letter": "Z"}]:
+        with pytest.raises(DecisionError):
+            parse_action(json.dumps({"proposal": dict(action, input=invalid)}), "", wrapped=True)

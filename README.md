@@ -229,7 +229,7 @@ LLM_MAX_OUTPUT_TOKENS=1024
 LLM_MIN_REQUEST_INTERVAL=15
 ```
 
-On the official Groq endpoint the app enables strict schemas and low effort by default for GPT-OSS 120B and 20B. For other model IDs or base URLs it defaults to JSON object mode and omits effort. Explicit incompatible selections fail during configuration. Strict mode uses a required proposal object containing one of six action shapes. Local validation enforces coordinate length, text limits and slot bounds, and the engine checks reachability and world state. The mode stays fixed through retries. [Groq structured outputs](https://console.groq.com/docs/structured-outputs) · [Groq reasoning controls](https://console.groq.com/docs/reasoning)
+On the official Groq endpoint the app enables strict schemas and low effort by default for GPT-OSS 120B and 20B. For other model IDs or base URLs it defaults to JSON object mode and omits effort. Explicit incompatible selections fail during configuration. Strict mode uses a required proposal object containing one of five action verbs. The interact verb requires an input field containing either null for an ordinary interaction or a slot and letter for a terminal placement. Local validation enforces coordinate length, text limits and slot bounds, and the engine checks reachability and world state. The mode stays fixed through retries. [Groq structured outputs](https://console.groq.com/docs/structured-outputs) · [Groq reasoning controls](https://console.groq.com/docs/reasoning)
 
 With the environment activated, run these commands separately when ready to spend tokens. Each starts fresh with the same Jay-only opening decision context. Keep model, temperature, interval, budget and retry count identical.
 

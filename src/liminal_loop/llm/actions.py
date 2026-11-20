@@ -43,9 +43,22 @@ def provider_schema(node):
     return {"type": node["type"]}
 
 
+def strict_action_branches():
+    branches = []
+    for local in ACTION_SCHEMA["oneOf"]:
+        fields = local["properties"]
+        if fields["action"]["const"] == "interact" and "input" not in fields:
+            continue  # The nullable input below covers ordinary interactions.
+        branch = provider_schema(local)
+        if "input" in fields:
+            branch["properties"]["input"]["type"] = ["object", "null"]
+        branches.append(branch)
+    return branches
+
+
 STRICT_FORMAT = {"type": "json_schema", "json_schema": {
     "name": "agent_action", "strict": True,
-    "schema": object_schema(proposal={"anyOf": [provider_schema(a) for a in ACTION_SCHEMA["oneOf"]]})}}
+    "schema": object_schema(proposal={"anyOf": strict_action_branches()})}}
 
 
 def parse_action(content, secret, wrapped=False):
@@ -65,6 +78,11 @@ def parse_action(content, secret, wrapped=False):
         raise DecisionError("Groq returned invalid action JSON.") from None
     if wrapped and isinstance(action, dict) and set(action) == {"proposal"}:
         action = action["proposal"]
+        if isinstance(action, dict) and action.get("action") == "interact":
+            if "input" not in action:
+                raise DecisionError("Groq omitted the required interaction input.")
+            if action["input"] is None:
+                del action["input"]
     elif wrapped:
         raise DecisionError("Groq returned an invalid action envelope.")
     if not _VALIDATOR.is_valid(action):

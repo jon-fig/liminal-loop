@@ -151,7 +151,7 @@ class LLMController:
     async def decide(self, context):
         messages = messages_for(context, self.settings.api_key)
         if self.settings.response_format == "json_schema":
-            messages[0]["content"] = messages[0]["content"].replace("Choose exactly one JSON action.", "Return one JSON object with the chosen action under proposal.")
+            messages[0]["content"] = messages[0]["content"].replace("Choose exactly one JSON action.", "Return one JSON object with the chosen action under proposal. For ordinary interact actions include input set to null.")
         d, s = self.stats, self.settings
         try:
             for attempt in range(s.max_retries+1):
