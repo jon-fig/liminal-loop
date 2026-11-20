@@ -78,12 +78,17 @@ def sections(engine, agent, view, tab):
             ("Remembered speech", [event_text(dict(kind="speech", **event)) for event in reversed(memory.heard)]),
         ]
     if tab == "Activity":
+        attempts = engine.scheduler.diagnostics(agent).get("history", [])
+        latest = attempts[-1] if attempts else {}
         return [
             ("Controller", [type(engine.controllers[agent]).__name__]),
             ("State", [activity.state]),
             ("Next scheduled agent", [(engine.scheduler.next_agent or "None").capitalize()]),
             ("Current destination", [str(activity.destination)] if activity.destination else []),
             ("Last requested action", [json.dumps(activity.last_action)] if activity.last_action else []),
+            ("Last model attempt", [str(latest.get("category") or latest.get("status"))] if latest else []),
+            ("Result ticks in latest model prompt", [f'Cycle {latest["cycle"]}: {latest["feedback_ticks"]}'] if latest else []),
+            ("Recent world results", [json.dumps(r) for r in reversed(engine.recent_results[agent])]),
             ("Last completed result", [json.dumps(asdict(activity.last_result))] if activity.last_result else []),
         ]
     if tab == "Puzzle":

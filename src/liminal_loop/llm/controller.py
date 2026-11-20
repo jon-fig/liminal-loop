@@ -174,6 +174,8 @@ class LLMController:
                 record = dict(sequence=d.requests, agent=context.identity["id"], provider=s.provider, model=s.model,
                               status="pending", latency=None, action=None, category=None,
                               input_tokens=None, output_tokens=None, total_tokens=None)
+                record["feedback_ticks"] = [r["tick"] for r in context.recent_results]
+                record["cycle"] = context.cycle
                 d.history.append(record)
                 d.prompt_characters = sum(len(m["content"]) for m in messages)
                 d.prompt = messages if d.prompt_characters <= 131072 else []

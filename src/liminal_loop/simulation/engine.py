@@ -27,6 +27,7 @@ class Door(StrEnum):
 
 @dataclass
 class Activity:
+    observed_before: int = 0
     last_action: dict | None = None
     last_result: Result | None = None
     state: str = "Ready"
@@ -239,6 +240,7 @@ class Engine:
         if self.movement:
             return Result(False, "Movement in progress")
         self.tick += 1
+        self.activity[agent].observed_before = len(self.memory[agent].observed_tiles)
         self.activity[agent].last_action = deepcopy(action)
         view = self.observe(agent)
         self._learn(agent, view)
@@ -333,10 +335,19 @@ class Engine:
         activity.last_result = deepcopy(result)
         activity.destination = None
         activity.state = "Awaiting decision"
-        request = {k: deepcopy(action[k]) for k in ("action", "object_id", "target") if k in action}
+        request = {k: deepcopy(action[k]) for k in ("action", "object_id", "target", "input") if k in action}
         if "reason" in result.observation:
             request["reason"] = result.observation["reason"]
-        self.recent_results[agent].append(dict(**request, ok=result.ok, message=result.message))
+        for key in ("start", "position", "status", "outcome"):
+            if key in result.observation:
+                request[key] = result.observation[key]
+        newly_seen = len(self.memory[agent].observed_tiles) - activity.observed_before
+        if newly_seen:
+            request["new_tiles"] = newly_seen
+        discoveries = [e["object_id"] for e in self.recent[agent] if e["tick"] == self.tick and e["kind"] == "discovery"]
+        if discoveries:
+            request["discovered"] = discoveries
+        self.recent_results[agent].append(dict(tick=self.tick, **request, ok=result.ok, message=result.message))
         if action.get("action") != "wait":
             self.log(agent, result.message, action=deepcopy(action), ok=result.ok)
             if action.get("action") != "speak" or not result.ok:
@@ -395,9 +406,11 @@ class Engine:
         verb = action.get("action")
         if verb in ("inspect", "interact"):
             key = action.get("object_id")
-            obj = next((o for o in view["objects"] if o["id"] == key and o["near"]), None)
+            obj = next((o for o in view["objects"] if o["id"] == key), None)
             if obj is None:
-                return Result(False, "Nothing within reach")
+                return Result(False, "That fixture is not visible.", dict(reason="target_not_visible"))
+            if not obj["near"]:
+                return Result(False, "Move within one cardinal step of that fixture.", dict(reason="target_out_of_range"))
             source = self.objects[key]
             info = dict(id=key, name=source["name"], description=source["description"])
             if obj["kind"] == "terminal":
