@@ -81,6 +81,8 @@ def sections(engine, agent, view, tab):
         attempts = engine.scheduler.diagnostics(agent).get("history", [])
         latest = attempts[-1] if attempts else {}
         return [
+            ("Recent world activity", [f"T{event['tick']} · {event['summary']}"
+                                        for event in reversed(engine.world_activity)]),
             ("Controller", [type(engine.controllers[agent]).__name__]),
             ("State", [activity.state]),
             ("Next scheduled agent", [(engine.scheduler.next_agent or "None").capitalize()]),
@@ -136,7 +138,8 @@ def sections(engine, agent, view, tab):
         if latest_error:
             r = latest_error
             provider_error = [f'{r["agent"]} · HTTP {r["http_status"]} · {r.get("code") or r["category"]}',
-                              r.get("request_id") or "Request ID unavailable", r["explanation"], r["status"]]
+                              r.get("request_id") or "Request ID unavailable",
+                              r.get("provider_message") or r["explanation"], r["status"]]
         attempts = []
         for r in reversed(history):
             line = f'#{r["sequence"]} {r["agent"]} · {r["provider"]}/{r["model"]} · {r["status"]}'

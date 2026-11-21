@@ -45,6 +45,7 @@ class Movement:
     inspect_id: str | None = None
     goal: str | None = None
     replans: int = 0
+    target_agent: str | None = None
 
 
 class Engine:
@@ -81,6 +82,8 @@ class Engine:
         self.finished_at = None
         self.goals = {a: deque(maxlen=8) for a in self.profiles}
         self.events = deque(maxlen=512)
+        self.world_activity = deque(maxlen=128)
+        self._activity_id = 0
         self.conversation = []
         self.attempts = deque(maxlen=128)
         self.cycle_history = []
@@ -129,6 +132,42 @@ class Engine:
     def log(self, agent, event, **data):
         self.events.append(dict(tick=self.tick, cycle=self.cycle, agent=agent, event=event, **data))
 
+    def activity_event(self, kind, actor=None, target=None, summary=None):
+        """Append a bounded, deterministic world activity record."""
+        self._activity_id += 1
+        observers = [agent for agent in self.profiles if agent in self.positions and agent not in self.escaped
+                     and actor in self.positions and self.positions[actor] in self.visible(agent)]
+        self.world_activity.append(dict(id=f"event_{self._activity_id}", tick=self.tick,
+                                        type=kind, actor=actor, target=target,
+                                        visibility="observable", observers=observers,
+                                        summary=summary or kind))
+
+    def _agent_activity(self, agent):
+        activity = self.activity.get(agent)
+        if agent in self.escaped:
+            return "escaped"
+        if not activity or not activity.last_action:
+            return "idle"
+        if activity.state != "Moving":
+            return "idle"
+        action = activity.last_action
+        verb, target = action.get("action"), action.get("target")
+        if verb == "investigate":
+            return "using_" + str(target)
+        if verb == "move":
+            return "moving_to_" + str(target)
+        if verb == "speak":
+            return "speaking"
+        return activity.state.lower().replace(" ", "_")
+
+    def activity_summary(self, agent):
+        """Compact, private projection of events witnessed by this agent."""
+        summaries = [event["summary"] for event in self.world_activity
+                     if event["visibility"] == "observable"
+                     and (event["actor"] == agent or event["target"] == agent
+                          or agent in event.get("observers", []))]
+        return dict(recent_observations=summaries[-4:])
+
     def reset(self):
         if self.complete:
             return
@@ -143,6 +182,7 @@ class Engine:
         self.recent = {a: deque(maxlen=24) for a in self.profiles}
         self.recent_results = {a: deque(maxlen=5) for a in self.profiles}
         self.activity = {a: Activity() for a in self.profiles}
+        self.reservations = {}
         self.scheduler.restart()
         self._sense_all()
         self.log(None, "Office reset")
@@ -208,6 +248,11 @@ class Engine:
         if agent not in self.escaped:
             self._learn(agent, view)
         view["recent_events"] = deepcopy(list(self.recent[agent]))
+        view["nearby_agents"] = [dict(id=other, name=self.profiles[other]["name"],
+                                      activity=self._agent_activity(other),
+                                      location=self.map.rooms.get(pos))
+                                  for other, pos in view["agents"].items()]
+        view["activity_summary"] = self.activity_summary(agent)
         profile = self.profiles[agent]
         identity = Identity(id=agent, name=profile["name"], gender=profile["gender"],
                             personality=deepcopy(profile["personality"]), preferences=deepcopy(profile["preferences"]))
@@ -281,10 +326,26 @@ class Engine:
                                                       dict(reason="already_investigated", id=target)))
                 if "input" in action and target != self.puzzle.config["id"]:
                     return self._finish(agent, Result(False, "Target does not accept input", dict(reason="invalid_input")))
+                holder = self.reservations.get(target)
+                if holder and holder != agent:
+                    return self._finish(agent, Result(False, f"{self.profiles[holder]['name']} is using that fixture.",
+                                                      dict(status="blocked", reason="target_busy", occupied_by=holder)))
+                if target == self.puzzle.config["id"]:
+                    approach = {self.map.fixtures[target].pos, *neighbors(self.map.fixtures[target].pos)}
+                    other = next((a for a, pos in self.positions.items()
+                                  if a != agent and a not in self.escaped and pos in approach), None)
+                    if other:
+                        return self._finish(agent, Result(False, f"{self.profiles[other]['name']} is occupying the terminal approach.",
+                                                          dict(status="blocked", reason="target_busy", occupied_by=other)))
+                    self.reservations[target] = agent
+                    self.activity_event("interaction_started", agent, target,
+                                        f"{self.profiles[agent]['name']} is using {self.objects[target]['name']}.")
                 self.movement = Movement(agent, self.memory[agent].locations[target], deque(), view["position"], inspect_id=target)
                 return self.continue_move(view)
-            if target == agent or target not in self.profiles or target in self.escaped:
-                return self._finish(agent, Result(False, "Invalid listener", dict(reason="invalid_target")))
+            if target == agent or target not in self.profiles:
+                return self._finish(agent, Result(False, "Invalid recipient.", dict(status="failed", reason="invalid_recipient")))
+            if target in self.escaped:
+                return self._finish(agent, Result(False, "Recipient is unavailable.", dict(status="failed", reason="recipient_unavailable")))
             if not perception.can_hear(self, target, agent):
                 return self._finish(agent, Result(False, "Listener out of range", dict(reason="out_of_range")))
             return self._finish(agent, self._apply(agent, dict(action="speak", message=action["text"]), view))
@@ -306,8 +367,10 @@ class Engine:
         if not isinstance(agent, str) or agent not in self.profiles or agent in self.escaped or not valid_action(action):
             return Result(False, "Invalid speech", dict(status="failed", reason="invalid_action"))
         target = action["target"]
-        if target == agent or target not in self.profiles or target in self.escaped:
-            return Result(False, "Invalid listener", dict(status="failed", reason="invalid_target"))
+        if target == agent or target not in self.profiles:
+            return Result(False, "Invalid recipient.", dict(status="failed", reason="invalid_recipient"))
+        if target in self.escaped:
+            return Result(False, "Recipient is unavailable.", dict(status="failed", reason="recipient_unavailable"))
         if not perception.can_hear(self, target, agent):
             return Result(False, "Listener out of range", dict(status="failed", reason="out_of_range"))
         result = self._apply(agent, dict(action="speak", message=action["text"]), self.observe(agent))
@@ -315,6 +378,8 @@ class Engine:
         return result
 
     def _start_region(self, agent, target, view):
+        if target in self.profiles:
+            return self._start_agent(agent, target, view)
         cells = {p for p, name in self.map.rooms.items() if name == target and self.map.floor(p)}
         if not cells:
             return self._finish(agent, Result(False, "Unknown region", dict(reason="unknown_region")))
@@ -331,6 +396,29 @@ class Engine:
         self.movement = Movement(agent, arrival, deque(path_to(parents, arrival)), view["position"])
         self.activity[agent].state = "Moving"
         self.activity[agent].destination = arrival
+        return self.continue_move(view)
+
+    def _start_agent(self, agent, target, view):
+        if target == agent or target not in self.profiles or target in self.escaped:
+            return self._finish(agent, Result(False, "That person is unavailable.",
+                                              dict(status="failed", reason="invalid_target")))
+        radius = self.profiles[agent].get("hearing_radius", self.config["hearing_radius"])
+        position = self.positions[target]
+        reachable = routes_from(view["position"], lambda p: p not in self.exit_at and self.passable(p))
+        candidates = [p for p in reachable if p != position and perception.in_radius(p, position, radius)
+                      and line_of_sight(p, position, self.opaque)]
+        candidates = [p for p in candidates if not any(owner != agent and reserved == p
+                                                       for owner, reserved in self.reservations.values())]
+        if not candidates:
+            return self._finish(agent, Result(False, f"Cannot reach {self.profiles[target]['name']}.",
+                                              dict(status="failed", reason="target_unreachable", target=target)))
+        arrival = min(candidates, key=lambda p: (len(reachable[p]), p))
+        self.movement = Movement(agent, arrival, deque(path_to(reachable, arrival)), view["position"],
+                                 goal=target, target_agent=target)
+        self.activity[agent].state = "Moving"
+        self.activity[agent].destination = arrival
+        self.activity_event("movement_started", agent, target,
+                            f"{self.profiles[agent]['name']} is approaching {self.profiles[target]['name']}.")
         return self.continue_move(view)
 
     def _start_move(self, agent, target, view):
@@ -430,6 +518,10 @@ class Engine:
         self.movement = None
         action = self.activity[move.agent].last_action
         result = self._apply(move.agent, action, view)
+        if move.inspect_id in self.reservations and self.reservations[move.inspect_id] == move.agent:
+            del self.reservations[move.inspect_id]
+            self.activity_event("interaction_completed" if result.ok else "interaction_failed", move.agent,
+                                move.inspect_id, f"{self.profiles[move.agent]['name']} finished using {self.objects[move.inspect_id]['name']}.")
         if action.get("action") == "investigate" and action["target"] in self.doors and result.ok:
             key = action["target"]
             if self.doors[key] != Door.LOCKED:
@@ -469,6 +561,8 @@ class Engine:
             failure = "No legal inspection position is reachable."
 
         self.movement = None
+        if move.inspect_id in self.reservations and self.reservations[move.inspect_id] == agent:
+            del self.reservations[move.inspect_id]
         return self._finish(agent, Result(False, failure, dict(reason="inspection_unreachable", position=view["position"])))
 
     def continue_move(self, before=None):
@@ -476,6 +570,29 @@ class Engine:
         agent = move.agent
         if before is None:
             before = self.observe(agent)
+        if move.target_agent:
+            target = move.target_agent
+            if target not in self.profiles or target in self.escaped:
+                return self._end_move("That person is no longer available.", arrived=False, reason_code="target_unavailable")
+            radius = self.profiles[agent].get("hearing_radius", self.config["hearing_radius"])
+            target_pos = self.positions[target]
+            if (perception.in_radius(self.positions[agent], target_pos, radius)
+                    and line_of_sight(self.positions[agent], target_pos, self.opaque)):
+                return self._end_move(f"Arrived near {self.profiles[target]['name']}.", arrived=True)
+            legal = lambda p: p not in self.exit_at and self.passable(p)
+            parents = routes_from(self.positions[agent], legal)
+            options = [p for p in parents if p != target_pos and perception.in_radius(p, target_pos, radius)
+                       and line_of_sight(p, target_pos, self.opaque)]
+            if not options:
+                return self._end_move("That person is unreachable.", arrived=False, reason_code="target_unreachable")
+            new_target = min(options, key=lambda p: (len(parents[p]), p))
+            if new_target != move.target:
+                if move.replans >= 3:
+                    return self._end_move("The person moved too often to follow safely.", arrived=False,
+                                          reason_code="target_tracking_limit")
+                move.replans += 1
+                move.target = new_target
+                move.steps = deque(path_to(parents, new_target))
         if not move.steps or not self.passable(move.steps[0]):
             if move.steps:
                 before = self._sense_all()[agent]
@@ -531,6 +648,10 @@ class Engine:
     def _end_move(self, reason, arrived, escape=None, reason_code=None):
         move = self.movement
         self.movement = None
+        if move.inspect_id in self.reservations and self.reservations[move.inspect_id] == move.agent:
+            del self.reservations[move.inspect_id]
+            self.activity_event("interaction_interrupted", move.agent, move.inspect_id,
+                                f"{self.profiles[move.agent]['name']} stopped using {self.objects[move.inspect_id]['name']}.")
         data = dict(start=move.start, position=self.positions[move.agent], target=move.target, arrived=arrived,
                     status="arrived" if arrived else "interrupted", goal=move.goal,
                     outcome="arrived" if arrived else (reason_code or "interrupted"))
@@ -568,6 +689,12 @@ class Engine:
         if discoveries:
             request["discovered"] = discoveries
         self.recent_results[agent].append(dict(tick=self.tick, **request, ok=result.ok, message=result.message))
+        if action.get("action") == "move" and result.observation.get("arrived"):
+            self.activity_event("movement_completed", agent, action.get("target"),
+                                f"{self.profiles[agent]['name']} arrived at {action.get('target')}.")
+        if action.get("action") == "investigate":
+            self.activity_event("interaction_completed" if result.ok else "interaction_failed", agent,
+                                action.get("target"), f"{self.profiles[agent]['name']} {result.message}")
         if action.get("action") != "wait":
             self.log(agent, result.message, action=deepcopy(action), ok=result.ok)
             if action.get("action") != "speak" or not result.ok:
@@ -673,6 +800,8 @@ class Engine:
             event = dict(kind="speech", speaker=agent, message=message, tick=self.tick, cycle=self.cycle)
             heard = [a for a in self.profiles if a != agent and a not in self.escaped and perception.can_hear(self, a, agent)]
             self.conversation.append(dict(**event, listeners=heard))
+            self.activity_event("speech", agent, ",".join(heard) or None,
+                                f"{self.profiles[agent]['name']} spoke to {', '.join(self.profiles[a]['name'] for a in heard) or 'no one'}.")
             for a in [agent, *heard]:
                 self.recent[a].append(event.copy())
             self.memory[agent].said.append(dict(message=message[:400], tick=self.tick, cycle=self.cycle))

@@ -114,3 +114,42 @@ def test_completed_reading_does_not_repeat_navigation():
     result = e.act('jay', dict(action='investigate', target='eden_painting'))
     assert result.observation['reason'] == 'already_investigated'
     assert e.positions['jay'] == before
+
+
+def test_agent_targeted_move_busy_terminal_and_private_activity():
+    e = Engine(active_agents=["jay", "mark"])
+    e.positions.update(jay=(32, 4), mark=(22, 5))
+    for agent in e.profiles:
+        e.memory[agent].locations["hangman_terminal"] = (32, 3)
+    assert e.act("jay", dict(action="investigate", target="hangman_terminal")).ok
+    busy = e.act("mark", dict(action="investigate", target="hangman_terminal"))
+    assert busy.observation["reason"] == "target_busy"
+    assert busy.observation["occupied_by"] == "jay"
+    approach = e.act("mark", dict(action="move", target="jay"))
+    assert approach.ok and approach.observation["arrived"]
+    assert e.positions["mark"] != e.positions["jay"]
+    assert e.act("mark", dict(action="speak", target="jay", text="What did you find?")).ok
+    assert e.memory["jay"].heard[-1]["message"] == "What did you find?"
+    assert e.memory["mark"].said[-1]["message"] == "What did you find?"
+    assert e.act("jay", dict(action="investigate", target="hangman_terminal",
+                               input=dict(slot=0, letter="I"))).ok
+
+
+def test_activity_is_bounded_and_terminal_rejections_are_private():
+    e = Engine(active_agents=["jay", "mark"])
+    e.positions.update(jay=(32, 4), mark=(10, 14))
+    e.memory["jay"].locations["hangman_terminal"] = (32, 3)
+    e.memory["mark"].locations.pop("hangman_terminal", None)
+    e.act("jay", dict(action="investigate", target="hangman_terminal"))
+    for slot, letter in [(0, "V"), (1, "V"), (2, "V")]:
+        e.act("jay", dict(action="investigate", target="hangman_terminal",
+                           input=dict(slot=slot, letter=letter)))
+    private = json.loads(messages_for(e.context("jay"))[1]["content"])
+    remote = json.loads(messages_for(e.context("mark"))[1]["content"])
+    assert len(private["terminal"]["recent_rejected_guesses"]) == 3
+    assert "strategy_reminder" in private["terminal"]
+    assert "recent_observations" in remote
+    assert "recent_rejected_guesses" not in json.dumps(remote)
+    assert len(e.world_activity) <= 128
+    ids = [event["id"] for event in e.world_activity]
+    assert len(ids) == len(set(ids))

@@ -71,6 +71,16 @@ def rate_limit_usage(message):
     return (int(found.group(1)), int(found.group(2))) if found else (None, None)
 
 
+def sanitized_error(message, secret):
+    """Keep a short provider explanation while removing credential-shaped text."""
+    if not isinstance(message, str):
+        return None
+    message = message[:512]
+    if secret:
+        message = message.replace(secret, "[redacted]")
+    return re.sub(r"(?i)authorization\s*:[^\r\n]*|bearer\s+\S+|gsk_[\w-]+", "[redacted]", message)
+
+
 def generation_note(value):
     if not isinstance(value, str) or not value or len(value) > 32768:
         return "Generation cause undetermined."
@@ -150,10 +160,13 @@ class GroqProvider:
                 limits["window"] = window
                 limits["limit"] = limit
                 limits["used"] = used
-            category = "quota" if quota else "rate_limit" if status == 429 else f"http_{status}"
+            tool_failure = code == "tool_use_failed" or (isinstance(message, str) and "tool_use_failed" in message)
+            category = ("quota" if quota else "rate_limit" if status == 429 else
+                        "invalid_tool_call" if tool_failure else f"http_{status}")
             reason = category.replace("_", " ") if quota or status == 429 else "request error"
             details = dict(http_status=status, code=safe_identifier(code, s.api_key),
                            error_type=safe_identifier(error.get("type"), s.api_key) if isinstance(error, dict) else None,
+                           provider_message=sanitized_error(message, s.api_key),
                            request_id=safe_identifier(response.headers.get("x-request-id") or
                                (data.get("request_id") if isinstance(data, dict) else None), s.api_key))
             if code in GENERATION_FAILURES:

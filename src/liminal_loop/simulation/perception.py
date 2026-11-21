@@ -75,6 +75,15 @@ def observe(world, agent) -> Observation:
             item["state"] = world.doors[f.id].value
         if f.kind == "terminal" and item["near"]:
             item["terminal"] = world.puzzle.public()
+            attempts = [attempt for attempt in world.attempts
+                        if attempt.get("actor") == agent and attempt.get("cycle") == world.cycle
+                        and attempt.get("outcome") == "incorrect"]
+            rejected = [dict(slot=attempt["slot"], letter=attempt["letter"]) for attempt in attempts]
+            item["terminal"]["recent_rejected_guesses"] = rejected[-6:]
+            recent_failures = len(attempts[-5:])
+            if recent_failures >= 3:
+                item["terminal"]["strategy_reminder"] = (
+                    "Several recent terminal attempts have failed. Review clues or discuss findings with a teammate.")
         objects.append(item)
     return Observation(
         agent_id=agent, room=world.map.rooms.get(pos), position=pos, tiles=sorted(tiles),
