@@ -8,7 +8,7 @@ def test_revisiting_corridor_follows_one_decision():
     e.positions["jay"] = (17,14)
     def move(x):
         return e.act("jay", dict(action="move_to", target=(x,14)))
-    assert move(20).message == "Entered a room"
+    assert move(20).message == "Arrived"
     assert move(20).observation["arrived"]
     assert move(17).observation["arrived"]
     tick = e.tick

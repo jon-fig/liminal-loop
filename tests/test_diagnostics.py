@@ -94,8 +94,9 @@ def test_strict_contract_and_model_controls(tmp_path):
         assert fmt["type"] == "json_schema" and fmt["json_schema"]["strict"]
         branches = fmt["json_schema"]["schema"]["properties"]["proposal"]["anyOf"]
         tags = [tag for branch in branches for tag in branch["properties"]["action"]["enum"]]
-        assert sorted(tags) == ["inspect", "interact", "move_to", "speak", "wait"]
-        for action in [dict(action="wait"), dict(action="move_to", target=[3, 4]),
+        assert sorted(tags) == ["explore", "inspect", "interact", "move_to", "speak", "wait"]
+        for action in [dict(action="wait"), dict(action="explore", region_id="r18-13"),
+                       dict(action="move_to", target=[3, 4]),
                        dict(action="inspect", object_id="fixture"), dict(action="interact", object_id="door"),
                        dict(action="speak", message="Hello"), dict(action="interact", object_id="terminal",
                                                                   input=dict(slot=0, letter="V"))]:
@@ -140,8 +141,9 @@ def test_comparison_counts_world_rejections_and_failed_usage():
     e.controllers.update(groq_controllers(s, e.profiles, GroqProvider(s, httpx.MockTransport(reply))))
     try:
         report = measure(e, 3)
-        assert (report["requests"], report["accepted_actions"], report["world_rejections"], report["json_failures"]) == (3,1,1,1)
-        assert report["reported_tokens_per_accepted"] == 25
+        # The recognized schema failure earns exactly one corrective retry.
+        assert (report["requests"], report["accepted_actions"], report["world_rejections"], report["json_failures"]) == (4,1,1,2)
+        assert report["reported_tokens_per_accepted"] == 30
     finally:
         e.scheduler.close()
 

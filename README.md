@@ -42,9 +42,10 @@ The CLI reads `.env` in its working directory with python-dotenv. Exported envir
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `CONTROLLER_MODE` | `deterministic` | Select `llm` for the participants |
-| `LLM_PROVIDER` | `groq` | Chat Completions provider |
-| `GROQ_API_KEY` | empty | Required in LLM mode |
-| `LLM_MODEL` | `openai/gpt-oss-120b` | Exact requested model ID |
+| `LLM_PROVIDER` | `groq` | Select `groq` or `nvidia` |
+| `GROQ_API_KEY` | empty | Required when `LLM_PROVIDER=groq` |
+| `NVIDIA_API_KEY` | empty | Required when `LLM_PROVIDER=nvidia` |
+| `LLM_MODEL` | provider default | Exact model ID: `openai/gpt-oss-120b` on Groq, `meta/llama-3.3-70b-instruct` on NVIDIA NIM |
 | `LLM_BASE_URL` | `https://api.groq.com/openai/v1` | HTTPS API base |
 | `LLM_REASONING_EFFORT` | `low` on Groq GPT-OSS | low, medium, high, or default to omit the parameter |
 | `LLM_RESPONSE_FORMAT` | `json_schema` on Groq GPT-OSS | Strict action envelope or explicit json_object mode |
@@ -53,8 +54,13 @@ The CLI reads `.env` in its working directory with python-dotenv. Exported envir
 | `LLM_REQUEST_TIMEOUT` | `60` | Deadline in seconds for each network attempt |
 | `LLM_MIN_REQUEST_INTERVAL` | `2` | Minimum seconds between request starts, shared by all agents |
 | `LLM_MAX_RETRIES` | `2` | Additional attempts per decision, configurable from 0 to 10 |
+| `LLM_TRACE_PATH` | empty | Optional JSONL file for one credential-free trace line per decision |
 
 Groq supports strict structured outputs on its GPT-OSS models. The client calls the OpenAI-compatible `/chat/completions` endpoint with tool use disabled and validates the returned JSON locally. Account access and rate limits vary. Authentication and unavailable-model errors pause the experiment on the same agent. [Groq model card](https://console.groq.com/docs/model/openai/gpt-oss-120b) · [API reference](https://console.groq.com/docs/api-reference) · [Account rate limits](https://console.groq.com/docs/rate-limits)
+
+### NVIDIA NIM
+
+Set `LLM_PROVIDER=nvidia` and fill `NVIDIA_API_KEY` from [build.nvidia.com](https://build.nvidia.com). `LLM_MODEL` accepts any NIM catalog id; `meta/llama-3.3-70b-instruct` is the default, and `meta/llama-3.1-8b-instruct` is a small alternative. The client posts to `https://integrate.api.nvidia.com/v1/chat/completions` with only `model`, `messages`, `temperature` and `max_tokens`, so Groq-only controls stay off. NIM therefore runs in `json_object` mode with local schema validation and the single corrective retry; choosing `LLM_RESPONSE_FORMAT=json_schema` or a reasoning effort fails at configuration rather than sending an unsupported parameter. NIM may not return rate-limit headers, so a 429 falls back to the configured backoff. Missing keys, rejected credentials and unknown models pause the experiment with NVIDIA NIM named in the message.
 
 ## Participants
 
@@ -167,14 +173,17 @@ A listener receives the speaker and message. Reading the underlying document is 
 
 | Request | Resolution |
 | --- | --- |
-| `{"action": "move_to", "target": [7, 11]}` | Plan a shortest route through remembered walkable tiles, using current sightings to update terrain and avoid visible occupants |
-| `{"action": "inspect", "object_id": "metal_wings"}` | Read a visible fixture on the same tile or one cardinal step away |
+| `{"action": "explore", "region_id": "r18-13"}` | Walk to the nearest reachable frontier of a personally known exploration region and keep moving without another decision |
+| `{"action": "move_to", "target": [7, 11]}` | Plan a shortest route through remembered walkable tiles, using current sightings to update terrain and avoid visible occupants. A known fixture tile resolves to an inspection instead |
+| `{"action": "inspect", "object_id": "metal_wings"}` | Walk to the nearest reachable inspection position for a visible or personally remembered fixture and inspect it in one decision |
 | `{"action": "interact", "object_id": "left"}` | Operate a reachable door or read a document |
 | `{"action": "interact", "object_id": "hangman_terminal", "input": {"slot": 2, "letter": "G"}}` | Submit a slot and a letter from within reach. Feedback includes the outcome and public display. |
 | `{"action": "speak", "message": "I found a letter."}` | Deliver the message to eligible listeners and record it in the Overseer's transcript |
 | `{"action": "wait"}` | End the decision in place |
 
-Every request returns a `Result` with `ok`, `message`, and a structured `observation` of its outcome. A completed movement result includes its target, final position, `arrived` flag, and `status` (`arrived` or `interrupted`). Unknown, occupied, or unreachable destinations can return `ok=False`. The engine checks each step against actual collisions. A newly discovered fixture, an agent coming into sight, a first room visit, or an obstruction can interrupt a route and give the agent a chance to reconsider on its next turn.
+Every request returns a `Result` with `ok`, `message`, and a structured `observation` of its outcome. A completed movement result includes its target, final position, `arrived` flag, `status` (`arrived` or `interrupted`), the exploration `goal` and an `outcome`. Unknown, occupied, or unreachable destinations can return `ok=False`. The engine checks each step against actual collisions. A field of view grows while a route is in flight: new rooms, fixtures and sightings update perception and memory, but they do not end a targeted route. Only a genuine obstruction interrupts one, and the engine first reroutes up to twice on the same decision. A route that still cannot continue ends with `route_blocked` or `route_obstructed`.
+
+For `inspect`, the engine searches the office geometry for a reachable position on or cardinally adjacent to the fixture. It records sightings along the way and continues through discoveries. If the next step becomes blocked, the engine can replan twice during the same decision. An unreachable approach ends the inspection with `inspection_unreachable`. At arrival the agent must still see the fixture within reach to receive its inspection result.
 
 One accepted move can span several tiles. In timed play each clock pulse advances one tile or starts a new action. The next controller runs after the current action finishes and receives a fresh observation. Set `ticks_per_second` in the simulation configuration to adjust the pulse rate. `scheduler.step_decision()` completes one decision without a display or timer. `Engine.advance()` completes a round in sequence. Manual actions can interrupt an active route and leave the next scheduled agent in order.
 
@@ -182,9 +191,9 @@ The `Puzzle.on_action` hook still records inspections and interactions. The term
 
 ### Requests, errors and usage
 
-The scheduler pumps one async request between Pygame frames. Accepted multi-tile routes use one decision. Pausing, resetting, taking manual control or quitting cancels pending work and discards stale proposals. Temporary API failures, timeouts and malformed proposals have bounded retries with backoff. Groq's Retry-After deadline applies across all participants. Exhausting retries leaves the same employee next in line. Inspect **LLM**, then press **N** to retry once through the scheduler or **Space** to resume.
+The scheduler pumps one async request between Pygame frames. Accepted multi-tile routes use one decision. Pausing, resetting, taking manual control or quitting cancels pending work and discards stale proposals. Temporary API failures, timeouts and malformed proposals have bounded retries with backoff. Groq's Retry-After deadline applies across all participants. A recognized structured-output failure (`json_validate_failed`, `output_parse_failed`) earns one corrective retry even when the retry budget is spent, and its original category stays in history. An exhausted daily quota is not retried: the entry names the window, limit and usage read from the error body, and the experiment pauses on the same employee with state intact. Minute and request windows keep their normal retry. Exhausting retries leaves the same employee next in line. Inspect **LLM**, then press **N** to retry once through the scheduler or **Space** to resume.
 
-Requests include compact runs of personally observed floor tiles, the employee's readings and placement discoveries, up to eight heard messages, ten recent autobiographical entries, six environmental events and five action results. Only the engine can apply a proposal. A valid attempt to act on an out-of-reach object produces an ordinary failed in-world action.
+Requests include compact runs of personally observed floor tiles, the employee's readings and placement discoveries, up to eight heard messages, ten recent autobiographical entries, six environmental events and five action results. Only the engine can apply a proposal. An `interact` request for an out-of-reach fixture produces an ordinary failed in-world action.
 
 Usage counts each request attempt, including retries. The input, output and total token counters use the fields Groq reports, including usage received with an unusable action. A request with missing usage adds zero reported tokens. Model reasoning and raw error bodies stay outside the simulation records.
 
@@ -217,6 +226,8 @@ The **Activity** tab lists five recent world results, including movement endpoin
 
 Open **Prompt** for the selected participant’s latest sanitized outbound messages, including retry instructions. Scroll with the wheel or PgDn. Section sizes are serialized character counts. The inspector retains one prompt per agent up to 131,072 content characters. Larger requests show their size.
 
+Set `LLM_TRACE_PATH` (for example `.trace/decisions.jsonl`) to append one JSON line per decision: agent, sequence, action, navigation goal, movement outcome, discoveries, prompt characters, reported tokens, latency and error category. Tracing is off by default, `.trace/` is ignored by Git, and credentials or raw provider bodies never enter the trace.
+
 ### Compare Groq decisions
 
 For a small experiment use the following settings with your local API key.
@@ -245,4 +256,4 @@ Repeat each arm to sample variation. Increase the same decision limit for each a
 
 The LLM inspector shows the shared wait deadline, finish status and recent provider failures with safe identifiers and retry disposition. A validation error may include a bounded observation derived from the failed generation. Raw failed text stays private. In the earlier export 14 of 15 JSON errors reached 1,024 output tokens. The export cannot establish why each generation failed. Pacing addresses the separate 429 responses.
 
-Navigation uses runs of personally observed tiles and the engine already plans routes. The export has no per-task reasoning breakdown that would attribute token use to decoding coordinates. Each private prompt includes up to eight reachable frontiers bordering unobserved tiles and a reachable approach for each known fixture that has one. Movement failures distinguish unobserved destinations, remembered obstructions or visible occupants, and disconnected known floor. The engine recomputes routes on each request.
+Navigation uses runs of personally observed tiles and the engine already plans routes. The export has no per-task reasoning breakdown that would attribute token use to decoding coordinates. Each private prompt includes up to six reachable exploration regions, each with an access frontier, compass direction, path distance, unexplored potential and previous failed attempts, plus a reachable approach for each known fixture that has one. Regions are grouped from the agent's own frontiers and never name a room it has not entered. Movement failures distinguish unobserved destinations, remembered obstructions or visible occupants, and disconnected known floor. The engine recomputes routes on each request.

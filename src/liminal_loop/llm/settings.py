@@ -11,6 +11,13 @@ from dotenv import dotenv_values
 from ..simulation.roster import participants
 
 
+PROVIDERS = {
+    "groq": dict(key="GROQ_API_KEY", base="https://api.groq.com/openai/v1", model="openai/gpt-oss-120b"),
+    "nvidia": dict(key="NVIDIA_API_KEY", base="https://integrate.api.nvidia.com/v1",
+                   model="meta/llama-3.3-70b-instruct"),
+}
+
+
 @dataclass(frozen=True)
 class Settings:
     mode: str = "deterministic"
@@ -26,6 +33,7 @@ class Settings:
 
     response_format: str = "json_object"
     reasoning_effort: str = "default"
+    trace_path: str = ""
 
     active_agents: tuple[str, ...] = ("jay", "mark", "stan")
 
@@ -39,15 +47,17 @@ class Settings:
             return cls(active_agents=active)
         if mode != "llm":
             raise ValueError("CONTROLLER_MODE must be deterministic or llm.")
-        if env.get("LLM_PROVIDER", cls.provider) != "groq":
-            raise ValueError("LLM_PROVIDER must be groq.")
-        key = (env.get("GROQ_API_KEY") or "").strip()
+        provider = (env.get("LLM_PROVIDER", cls.provider) or "").strip().lower()
+        if provider not in PROVIDERS:
+            raise ValueError("LLM_PROVIDER must be groq or nvidia.")
+        spec = PROVIDERS[provider]
+        key = (env.get(spec["key"]) or "").strip()
         if not key:
-            raise ValueError("LLM mode requires GROQ_API_KEY.")
-        model = (env.get("LLM_MODEL", cls.model) or "").strip()
+            raise ValueError(f"LLM mode requires {spec['key']}.")
+        model = (env.get("LLM_MODEL", spec["model"]) or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", model) or key in model:
             raise ValueError("LLM_MODEL must contain a model identifier.")
-        base = (env.get("LLM_BASE_URL", cls.base_url) or "").rstrip("/")
+        base = (env.get("LLM_BASE_URL", spec["base"]) or "").rstrip("/")
         try:
             url = urlsplit(base)
             valid_url = url.scheme == "https" and url.hostname and not (url.username or url.password or url.query or url.fragment)
@@ -65,14 +75,19 @@ class Settings:
                 raise ValueError(f"Invalid value for {name}.") from None
             return value
 
-        supported = base == cls.base_url and model in {"openai/gpt-oss-120b", "openai/gpt-oss-20b"}
+        supported = (provider == "groq" and base == PROVIDERS["groq"]["base"]
+                     and model in {"openai/gpt-oss-120b", "openai/gpt-oss-20b"})
         effort = env.get("LLM_REASONING_EFFORT", "low" if supported else "default")
         if effort not in ("default", "low", "medium", "high") or (not supported and effort != "default"):
             raise ValueError("LLM_REASONING_EFFORT requires default, or low/medium/high on Groq GPT-OSS.")
         fmt = env.get("LLM_RESPONSE_FORMAT", "json_schema" if supported else "json_object")
         if fmt not in ("json_object", "json_schema") or (fmt == "json_schema" and not supported):
             raise ValueError("LLM_RESPONSE_FORMAT requires json_object, or json_schema on Groq GPT-OSS.")
+        trace = (env.get("LLM_TRACE_PATH") or "").strip()
+        if len(trace) > 512 or "\x00" in trace:
+            raise ValueError("Invalid value for LLM_TRACE_PATH.")
         return cls(active_agents=active, response_format=fmt, reasoning_effort=effort, mode=mode, api_key=key, model=model, base_url=base,
+                   provider=provider, trace_path=trace,
                    temperature=number("LLM_TEMPERATURE", float, cls.temperature, 0, 2),
                    max_output_tokens=number("LLM_MAX_OUTPUT_TOKENS", int, cls.max_output_tokens, 1),
                    timeout=number("LLM_REQUEST_TIMEOUT", float, cls.timeout, .001),

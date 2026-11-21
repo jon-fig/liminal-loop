@@ -68,7 +68,7 @@ class MovementTests(unittest.TestCase):
         self.assertEqual(result.observation["reason"], "destination_not_reachable_with_known_map")
         self.assertEqual(sim.positions["jay"], (7, 14))
 
-    def test_unseen_change_interrupts_remembered_route_locally(self):
+    def test_unseen_change_replans_around_the_new_obstacle(self):
         self.assertIn((7, 10), self.e.memory["jay"].walkable)
         self.e.profiles["jay"]["vision_radius"] = 1
         self.e.positions.update(mark=(30, 4), stan=(35, 4))
@@ -76,29 +76,31 @@ class MovementTests(unittest.TestCase):
         # A previously open cell changed while out of sight. The first step is still taken.
         self.e.map.layers["Collision"][12*self.e.map.width+7] = self.e.map.graphics["collision"]
         result = self.move((7, 10))
-        self.assertEqual(result.observation["status"], "interrupted")
-        self.assertEqual(self.e.positions["jay"], (7, 13))
+        self.assertEqual(result.observation["status"], "arrived")
+        self.assertEqual(self.e.positions["jay"], (7, 10))
         self.assertNotIn((7, 12), self.e.memory["jay"].walkable)
-        # The agent can use the remembered detour on a subsequent decision.
-        self.assertTrue(self.move((7, 10)).observation["arrived"])
+        # The engine rerouted inside the same decision instead of asking again.
+        self.assertEqual(result.observation["goal"], None)
+        self.assertEqual(self.e.tick, 1)
 
-    def test_newly_visible_document_interrupts_with_a_fresh_observation(self):
+    def test_newly_visible_document_is_learned_without_interruption(self):
         self.assertNotIn("release_record", self.e.memory["jay"].locations)
         target = (13, 11)
         result = self.move(target)
         self.assertTrue(result.ok)
-        self.assertFalse(result.observation["arrived"])
-        self.assertEqual(result.observation["status"], "interrupted")
+        self.assertTrue(result.observation["arrived"])
+        self.assertEqual(result.observation["status"], "arrived")
         ctx = self.e.context("jay")
         self.assertIn("release_record", {o["id"] for o in ctx.observation["objects"]})
+        self.assertIn("release_record", ctx.knowledge["locations"])
         self.assertNotIn("release_record", ctx.knowledge["documents"])
-        self.assertNotIn(target, self.e.memory["jay"].visited_tiles)
+        self.assertIn(target, self.e.memory["jay"].visited_tiles)
 
     def test_crossing_threshold_records_room_for_actor_only(self):
         self.e.positions["jay"] = (17, 14)
         result = self.move((20, 14))
-        self.assertEqual(result.observation["status"], "interrupted")
-        self.assertEqual(self.e.positions["jay"], (18, 14))
+        self.assertEqual(result.observation["status"], "arrived")
+        self.assertEqual(self.e.positions["jay"], (20, 14))
         self.assertEqual(self.e.observe("jay")["room"], "corridor")
         self.assertEqual(self.e.memory["jay"].visited_rooms, ["starting_office", "corridor"])
         self.assertEqual(self.e.memory["mark"].visited_rooms, ["starting_office"])

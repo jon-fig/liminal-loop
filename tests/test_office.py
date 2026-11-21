@@ -55,9 +55,15 @@ class OfficeTests(unittest.TestCase):
 
     def test_collisions(self):
         start = self.e.positions["jay"]
-        for goal in [(5,12), (9,8), (13,9), (8,14), (-1,0), (30,3)]:
+        for goal in [(5,12), (13,9), (8,14), (-1,0), (30,3)]:
             self.assertFalse(self.move(goal).ok)
             self.assertEqual(start, self.e.positions["jay"])
+
+    def test_fixture_tile_resolves_to_an_inspection(self):
+        result = self.move((9, 8))
+        self.assertTrue(result.ok)
+        self.assertIn("eden_painting", self.e.notes["jay"])
+        self.assertEqual(self.e.positions["jay"], (9, 9))
 
     def test_hallway_route(self):
         route = self.walk((35,4))

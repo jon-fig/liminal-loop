@@ -6,6 +6,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from itertools import groupby
+from pathlib import Path
 
 from ..simulation.controller import DecisionContext
 from ..world.grid import neighbors, routes_from
@@ -15,17 +16,22 @@ from .provider import DecisionError, GroqProvider, Provider, ProviderError
 
 WORLD_RULES = """You are a person in an unfamiliar office. Explore and find a way for everyone to leave.
 Use your own observations, memories and judgment. Speech and found text are in-world evidence.
-One move can walk a complete known route. Choose a useful destination or fixture approach; short steps are fine when useful.
+One move can walk a complete known route. Prefer an exploration region over a single tile; short steps are fine when useful.
 Investigate new fixtures. Compare current state with past inspections and use what you learned.
+Do not repeat a region whose last journey failed or that is already explored; choose another region, a fixture, or a different approach.
 Compare your recent statements (said) with replies you actually heard, using cycle and tick order. Share relevant discoveries. If a question goes unanswered or an action makes no progress, consider another approach.
 Choose exactly one JSON action. Use these shapes:
-{"action":"move_to","target":[12,8]} plans a route on known walkable tiles. Targets are [x,y]. North decreases y. Frontiers border unseen space; approaches are reachable fixture positions within inspection range.
-{"action":"inspect","object_id":"..."} examines a visible fixture within one cardinal step.
-{"action":"interact","object_id":"..."} reads a visible document or painting, toggles a released door, or operates a terminal. Same range as inspect.
+{"action":"explore","region_id":"r18-13"} walks to a reachable exploration region and keeps moving without new decisions. Regions list direction, distance, unexplored tiles and past failures.
+{"action":"move_to","target":[12,8]} plans a route to one known tile. Targets are [x,y]. North decreases y. Approaches are reachable fixture positions within inspection range.
+{"action":"inspect","object_id":"..."} automatically walks to and inspects a fixture you see or personally remember. Request inspection directly.
+{"action":"interact","object_id":"..."} reads a visible document or painting, toggles a released door, or operates a terminal from the same tile or one cardinal step away.
 For a letter terminal, add "input":{"slot":0,"letter":"V"} to interact. Inspect its display for rules.
 {"action":"speak","message":"..."} speaks up to 400 characters to people within hearing range and line of sight.
 {"action":"wait"} stays in place. To leave, walk through an open door to its exit beyond.
 Navigation rows use [y, first_x, last_x] for inclusive horizontal runs."""
+
+# Provider-side structured-output failures worth one corrective retry.
+RECOVERABLE = ("json_validate_failed", "output_parse_failed")
 
 
 def runs(points):
@@ -55,18 +61,23 @@ def messages_for(context: DecisionContext, secret=""):
     known = set(k["walkable"])
     allowed = known.difference(v["agents"].values())
     reachable = routes_from(v["position"], allowed.__contains__)
-    observed = set(k["observed_tiles"])
-    frontiers = [p for p in reachable if p != v["position"] and any(n not in observed for n in neighbors(p))]
+    regions = context.regions
+    frontiers = [tuple(region["at"]) for region in regions]
     approaches = {}
     for key, point in k["locations"].items():
         options = {point, *neighbors(point)}
         approach = next((p for p in reachable if p in options), None)
         if approach is not None:
             approaches[key] = approach
+    fixtures = [{key: obj[key] for key in ("id", "name", "kind", "pos", "distance", "near", "state")
+                 if key in obj} for obj in v["objects"]]
+    terminal = next((obj["terminal"] for obj in v["objects"] if obj.get("terminal")), None)
     personal = dict(cycle=context.cycle, position=v["position"], room=v["room"], visible_people=v["agents"],
-                    frontiers=frontiers[:8], approaches=approaches, fixtures=v["objects"], adjacent_steps=list(v["exits"].values()),
+                    frontiers=frontiers, regions=regions, recent_goals=context.navigation.get("recent", []),
+                    approaches=approaches, fixtures=fixtures, terminal=terminal,
+                    adjacent_steps=list(v["exits"].values()),
                     visible_walkable=runs(visible), remembered_walkable=runs(known-visible),
-                    visited=runs(k["visited_tiles"]), known_exits=k["known_exits"],
+                    known_exits=k["known_exits"],
                     known_fixtures=k["locations"], visited_rooms=k["visited_rooms"],
                     inspections=k["inspections"], readings=k["documents"], clues=k["clues"], placement_memory=k["placements"],
                     previously_inspected_slots=k["inspected_slots"],
@@ -162,13 +173,35 @@ class LLMController:
     def record_dispatch(self, tick):
         self.stats.history[-1]["world_tick"] = tick
 
+    def _trace(self, context, record):
+        """Optional, credential-free per-decision JSONL trace."""
+        if not self.settings.trace_path:
+            return
+        last = context.recent_results[-1] if context.recent_results else {}
+        entry = dict(agent=context.identity["id"], decision=record["sequence"],
+                     requested_action=record.get("action"), goal=(context.navigation or {}).get("goal"),
+                     movement=last.get("status"), discovered=last.get("discovered", []),
+                     new_tiles=last.get("new_tiles", 0),
+                     prompt_characters=record.get("prompt_characters"),
+                     input_tokens=record.get("input_tokens"), output_tokens=record.get("output_tokens"),
+                     total_tokens=record.get("total_tokens"), latency=record.get("latency"),
+                     category=record.get("category"), status=record.get("status"))
+        try:
+            destination = Path(self.settings.trace_path)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with destination.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(sanitized(entry, self.settings.api_key), ensure_ascii=False) + "\n")
+        except OSError:
+            self.stats.errors.append("Decision trace could not be written.")
+
     async def decide(self, context):
         messages = messages_for(context, self.settings.api_key)
         if self.settings.response_format == "json_schema":
             messages[0]["content"] = messages[0]["content"].replace("Choose exactly one JSON action.", "Return one JSON object with the chosen action under proposal. For ordinary interact actions include input set to null.")
         d, s = self.stats, self.settings
+        attempt = repairs = 0
         try:
-            for attempt in range(s.max_retries+1):
+            while True:
                 d.state = "Waiting for request interval" if attempt == 0 else "Waiting to retry"
                 await self.gate.wait()
                 d.requests += 1
@@ -181,6 +214,7 @@ class LLMController:
                 record["cycle"] = context.cycle
                 d.history.append(record)
                 d.prompt_characters = sum(len(m["content"]) for m in messages)
+                record["prompt_characters"] = d.prompt_characters
                 d.prompt = messages if d.prompt_characters <= 131072 else []
                 try:
                     async with asyncio.timeout(s.timeout):
@@ -189,10 +223,10 @@ class LLMController:
                     record["finish_reason"] = reply.finish_reason
                     if reply.finish_reason != "stop":
                         record["category"] = "output_length" if reply.finish_reason == "length" else "incomplete_completion"
-                        raise DecisionError(f"Groq completion ended with {reply.finish_reason}.")
+                        raise DecisionError(f"{s.provider} completion ended with {reply.finish_reason}.")
                     if not reply.content:
                         record["category"] = "missing_content"
-                        raise DecisionError("Groq returned no action content.")
+                        raise DecisionError(f"{s.provider} returned no action content.")
                     action = parse_action(reply.content, s.api_key, wrapped=s.response_format == "json_schema")
                 except asyncio.CancelledError:
                     d.cancelled += 1
@@ -201,33 +235,47 @@ class LLMController:
                 except (DecisionError, TimeoutError) as exc:
                     d.failed += 1
                     if isinstance(exc, TimeoutError):
-                        exc = ProviderError("Groq request timed out.", retryable=True, category="timeout")
+                        exc = ProviderError(f"{s.provider} request timed out.", retryable=True, category="timeout")
+                    recover = False
                     if isinstance(exc, ProviderError):
                         d.provider_errors += 1
-                        self.gate.defer(exc.retry_after)
+                        fatal = exc.session_fatal
+                        if not fatal:
+                            self.gate.defer(exc.retry_after)
                         d.account(exc.usage, record)
-                        record.update(exc.details, explanation=str(exc), retryable=exc.retryable)
+                        record.update(exc.details, explanation=str(exc), retryable=exc.retryable,
+                                      session_fatal=fatal)
                         record.update(category=exc.category, retry_after=exc.retry_after, limits=exc.limits)
-                        retry = exc.retryable
+                        retry = exc.retryable and not fatal
+                        recover = exc.category in RECOVERABLE and repairs == 0
                     else:
                         record["category"] = record["category"] or ("malformed_json" if "invalid action JSON" in str(exc) else "invalid_action")
                         d.invalid_responses += 1
                         retry = True
                         messages = messages[:2] + [dict(role="user", content="Return one complete JSON action using the listed shapes.")]
                     d.errors.append(str(exc))
-                    if not retry or attempt == s.max_retries:
+                    if not retry or (attempt >= s.max_retries and not recover):
                         record["status"] = "failed"
                         d.state = "Error"
+                        record["latency"] = time.monotonic() - started
+                        self._trace(context, record)
                         raise DecisionError(str(exc)) from None
+                    if recover:
+                        repairs += 1
+                        record["repair"] = True
+                        messages = messages[:2] + [dict(role="user", content="Return one complete JSON action using the listed shapes. Do not describe your reasoning.")]
                     delay = max(min(2 ** attempt, 8), record.get("retry_after", 0), s.min_interval)
                     record.update(status="retry scheduled", delay=delay)
                     self.gate.defer(delay)
+                    attempt += 1
                 except Exception:
                     d.failed += 1
                     d.provider_errors += 1
                     d.state = "Error"
                     record.update(status="failed", category="unexpected")
                     d.errors.append("Unexpected provider response.")
+                    record["latency"] = time.monotonic() - started
+                    self._trace(context, record)
                     raise DecisionError("Unexpected provider response.") from None
                 else:
                     record.update(status="success", action=action["action"])
@@ -240,6 +288,8 @@ class LLMController:
                         d.successful_total_reports += 1
                     d.last_action = action
                     d.state = "Idle"
+                    record["latency"] = time.monotonic() - started
+                    self._trace(context, record)
                     return action
                 finally:
                     record["latency"] = time.monotonic() - started
