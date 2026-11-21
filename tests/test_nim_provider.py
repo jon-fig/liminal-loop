@@ -70,7 +70,7 @@ def test_nim_reuses_the_chat_shape_without_groq_only_parameters(tmp_path):
         bodies.append(body)
         assert set(body) == {"model", "temperature", "max_tokens", "messages"}
         assert body["model"] == "meta/llama-3.1-8b-instruct"
-        return ok(json.dumps({"action": "wait"}))
+        return ok(json.dumps({"action": "move", "target": "starting_office"}))
     engine = engine_with(settings_for(tmp_path, LLM_MODEL="meta/llama-3.1-8b-instruct"), handler)
     try:
         assert engine.scheduler.step_decision()[1].ok
@@ -81,13 +81,13 @@ def test_nim_reuses_the_chat_shape_without_groq_only_parameters(tmp_path):
 
 
 def test_fenced_json_is_unwrapped_but_invalid_actions_still_repaired(tmp_path):
-    engine = engine_with(settings_for(tmp_path), lambda request: ok("```json\n{\"action\":\"wait\"}\n```"))
+    engine = engine_with(settings_for(tmp_path), lambda request: ok("```json\n{\"action\":\"move\",\"target\":\"starting_office\"}\n```"))
     try:
         assert engine.scheduler.step_decision()[1].ok
     finally:
         engine.scheduler.close()
 
-    replies = iter([ok(json.dumps({"action": "unlock"})), ok(json.dumps({"action": "wait"}))])
+    replies = iter([ok(json.dumps({"action": "unlock"})), ok(json.dumps({"action": "move", "target": "starting_office"}))])
     calls = []
     def handler(request):
         calls.append(1)
@@ -102,7 +102,7 @@ def test_fenced_json_is_unwrapped_but_invalid_actions_still_repaired(tmp_path):
 
 
 def test_nim_rate_limit_without_headers_keeps_one_retry(tmp_path):
-    replies = [httpx.Response(429, json={"error": {"message": "Too many requests"}}), ok(json.dumps({"action": "wait"}))]
+    replies = [httpx.Response(429, json={"error": {"message": "Too many requests"}}), ok(json.dumps({"action": "move", "target": "starting_office"}))]
     calls = []
     def handler(request):
         calls.append(1)

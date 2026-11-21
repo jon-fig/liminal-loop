@@ -137,23 +137,15 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(self.scheduler.next_agent, "jay")
         self.assertEqual(self.e.tick, 3)
 
-    def test_exploration_preferences_change_with_private_experience(self):
+    def test_offline_policy_uses_known_objects_and_unvisited_regions(self):
         from liminal_loop.simulation.controller import DeterministicController
-
         policy = DeterministicController()
-        targets = []
-        for actor in ("jay", "mark"):
-            ctx = self.e.context(actor)
-            ground = [(0, 0), (-1, 0), (1, 0)]
-            ctx.observation.update(position=(0, 0), walkable=ground, objects=[], agents={"stan": (2, 0)})
-            ctx.knowledge.update(walkable=ground, visited_tiles=[(0, 0)])
-            targets.append(policy.decide(ctx)["target"])
-            if actor == "jay":
-                ctx.observation["recent_events"] = [
-                    dict(kind="speech", speaker="stan", message=str(i)) for i in range(3)
-                ]
-                self.assertEqual(policy.decide(ctx)["target"], (1, 0))
-        self.assertEqual(targets, [(-1, 0), (1, 0)])
+        ctx = self.e.context("jay")
+        self.assertEqual(policy.decide(ctx), dict(action="investigate", target="eden_painting"))
+        ctx.knowledge["inspections"]["eden_painting"] = {}
+        action = policy.decide(ctx)
+        self.assertEqual(action["action"], "move")
+        self.assertIn(action["target"], [r["id"] for r in ctx.regions if not r["visited"]])
 
     def test_pause_resume_step_and_in_flight_destination(self):
         s = self.scheduler

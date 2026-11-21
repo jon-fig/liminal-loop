@@ -68,7 +68,7 @@ def test_exhausted_daily_quota_is_not_retried_or_slept():
 
 
 def test_temporary_minute_limit_still_retries_after_its_window():
-    responses = [httpx.Response(429, headers={"retry-after": "4"}, json=MINUTE), reply({"action": "wait"})]
+    responses = [httpx.Response(429, headers={"retry-after": "4"}, json=MINUTE), reply({"action": "move", "target": "starting_office"})]
     engine, gate = world(lambda request: responses.pop(0), max_retries=1)
     try:
         assert engine.scheduler.step_decision()[1].ok
@@ -87,7 +87,7 @@ def test_output_parse_failed_gets_one_corrective_retry():
         if len(requests) == 1:
             return httpx.Response(400, json={"error": {"code": "output_parse_failed", "type": "invalid_request_error",
                                                        "failed_generation": "A D G I N V " * 400}})
-        return reply({"action": "wait"})
+        return reply({"action": "move", "target": "starting_office"})
     engine, gate = world(handler, max_retries=0)
     try:
         assert engine.scheduler.step_decision()[1].ok
@@ -120,18 +120,18 @@ def test_repeated_parse_failures_stop_after_the_single_repair():
 
 def test_decision_trace_is_opt_in_and_credential_free(tmp_path):
     path = tmp_path / "trace" / "decisions.jsonl"
-    engine, _ = world(lambda request: reply({"action": "wait"}), trace_path=str(path))
+    engine, _ = world(lambda request: reply({"action": "move", "target": "starting_office"}), trace_path=str(path))
     try:
         assert engine.scheduler.step_decision()[1].ok
         assert path.is_file()
         line = json.loads(path.read_text().splitlines()[0])
-        assert line["agent"] == "jay" and line["requested_action"] == "wait"
+        assert line["agent"] == "jay" and line["requested_action"] == "move"
         assert line["status"] == "success" and line["prompt_characters"] > 0
         assert line["latency"] >= 0 and line["goal"] is None
         assert KEY not in path.read_text()
     finally:
         engine.scheduler.close()
-    plain, _ = world(lambda request: reply({"action": "wait"}))
+    plain, _ = world(lambda request: reply({"action": "move", "target": "starting_office"}))
     try:
         plain.scheduler.step_decision()
         assert not list(Path(tmp_path).glob("*.jsonl"))

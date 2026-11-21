@@ -23,7 +23,7 @@ from liminal_loop.simulation.engine import Engine
 
 
 TEST_KEY = "mock-credential-for-unit-tests"
-WAIT = {"action": "wait"}
+WAIT = {"action": "move", "target": "starting_office"}
 
 
 def response(action=WAIT, usage=None, finish="stop"):
@@ -53,7 +53,7 @@ class ConfigurationTests(unittest.TestCase):
         def configure(settings, agents):
             provider = GroqProvider(settings, httpx.MockTransport(lambda req: response()))
             return groq_controllers(settings, agents, provider)
-        env = dict(CONTROLLER_MODE="llm", LLM_RESPONSE_FORMAT="json_object", ACTIVE_AGENTS="jay,mark,stan", GROQ_API_KEY=TEST_KEY, LLM_MIN_REQUEST_INTERVAL="0")
+        env = dict(LLM_PROVIDER="groq", CONTROLLER_MODE="llm", LLM_RESPONSE_FORMAT="json_object", ACTIVE_AGENTS="jay,mark,stan", GROQ_API_KEY=TEST_KEY, LLM_MIN_REQUEST_INTERVAL="0")
         output = StringIO()
         with (patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", ["liminal-loop", "--headless", "3"]),
               patch("liminal_loop.llm.controller.groq_controllers", side_effect=configure), redirect_stdout(output)):
@@ -84,10 +84,9 @@ class ConfigurationTests(unittest.TestCase):
                 Settings.load(example, {"CONTROLLER_MODE": "llm", "GROQ_API_KEY": TEST_KEY, name: bad})
 
     def test_only_five_strict_action_shapes_and_safe_diagnostics(self):
-        for action in [WAIT, {"action": "speak", "message": "Here"}, {"action": "move_to", "target": [4, 8]},
-                       {"action": "explore", "region_id": "r18-13"},
-                       {"action": "inspect", "object_id": "page"}, {"action": "interact", "object_id": "door"},
-                       {"action": "interact", "object_id": "console", "input": {"slot": 13, "letter": "V"}}]:
+        for action in [WAIT, {"action": "speak", "target": "mark", "text": "Here"},
+                       {"action": "investigate", "target": "page"},
+                       {"action": "investigate", "target": "console", "input": {"slot": 13, "letter": "V"}}]:
             self.assertEqual(parse_action(json.dumps(action), TEST_KEY), action)
         for raw in ["", "one moment", "[]", '{"action":"wait","action":"wait"}',
                     '{"action":"move_to","target":[true,2]}', '{"action":"move_to","target":[1.0,2]}',
@@ -115,7 +114,7 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(len(details["heard"]), 8)
         self.assertEqual(details["heard"][-1]["speaker"], "stan")
         self.assertFalse(details["readings"] or details["placement_memory"])
-        for hidden in ("unheard in the office", "hangman_terminal", "left_exit", "exit_lobby",
+        for hidden in ("unheard in the office", "hangman_terminal", "left_exit",
                        "I heard the clock 0.", "I heard the clock 26.", "Garden of Eden",
                        "IN-A-GADDA-DA-VIDA", "INAGADDADAVIDA", "listeners", "atlas", "placed_by", TEST_KEY,
                        e.profiles["jay"]["personality"]["summary"]):
@@ -140,7 +139,7 @@ class GroqTests(unittest.TestCase):
 
     def test_real_request_shape_sequential_contexts_and_token_accounting(self):
         requests = []
-        actions = [dict(action="move_to", target=[7, 11]), dict(action="speak", message="Still here."), WAIT]
+        actions = [WAIT, dict(action="speak", target="stan", text="Still here."), WAIT]
         def handler(req):
             self.assertEqual(str(req.url), "https://api.groq.com/openai/v1/chat/completions")
             self.assertEqual(req.headers["authorization"], "Bearer " + TEST_KEY)
@@ -155,7 +154,7 @@ class GroqTests(unittest.TestCase):
         e = self.world(handler)
         self.assertEqual(list(e.advance()), ["jay", "mark", "stan"])
         self.assertEqual(e.tick, 3)
-        self.assertEqual(requests[1]["visible_people"]["jay"], [7, 11])
+        self.assertIn("jay", requests[1]["visible_people"])
         self.assertEqual(requests[2]["heard"][-1]["message"], "Still here.")
         self.assertEqual(len(requests), 3)
         summary = e.summary()
@@ -206,7 +205,7 @@ class GroqTests(unittest.TestCase):
     def test_bad_json_action_and_incomplete_response_spend_tokens_but_no_turn(self):
         bad_json = httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": "{"}}],
                                              "usage": {"total_tokens": 3}})
-        legal_but_remote = {"action": "interact", "object_id": "hangman_terminal", "input": {"slot": 0, "letter": "I"}}
+        legal_but_remote = {"action": "investigate", "target": "hangman_terminal", "input": {"slot": 0, "letter": "I"}}
         replies = [bad_json, response(dict(action="unlock")), response(finish="length"),
                    response({"action": "speak", "message": "Bearer " + TEST_KEY}), response(legal_but_remote)]
         e = self.world(lambda req: replies.pop(0))
@@ -244,7 +243,7 @@ class GroqTests(unittest.TestCase):
             requests.append(json.loads(req.content)["messages"])
             if len(requests) == 1:
                 return response(dict(action="unlock"))
-            return response(dict(action="interact", object_id="hangman_terminal", input=dict(slot=0, letter="I")))
+            return response(dict(action="investigate", target="hangman_terminal", input=dict(slot=0, letter="I")))
         e = self.world(handler, max_retries=1)
         e.controllers["jay"].gate = RecordingGate()
         e.positions["jay"] = (32, 4)

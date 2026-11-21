@@ -137,7 +137,7 @@ The inspector uses up to 40% of the window. **Identity**, **Perception**, **Know
 
 Each key in `config/agents.json` identifies a spawn. An identity contains a name, gender, personality summary, tendencies, strengths, weaknesses and an adaptability statement. The Groq controller supplies that employee's identity with the common interaction rules. Marker colors belong to the renderer.
 
-The deterministic policy looks for unread documents, investigates visible objects, reports a discovery when someone is nearby, and explores. Preferred travel distance and company help choose between comparable destinations. Jay starts out inclined to keep her distance. Recent exchanges with a familiar voice can soften that preference. Mark's preference for company and Stan's preference for longer moves leave each agent in charge of its own requests.
+The deterministic offline policy investigates known unread fixtures, then visits unvisited named regions. Once those choices are exhausted it stays in its current region. It does not contain the puzzle solution. Character identities and personalities remain available to LLM controllers.
 
 A controller implements `decide(context)` and returns an action or an awaitable action. The engine accepts controllers by agent ID. Each call receives a detached snapshot of that agent's identity, current observation, knowledge, persistent memories and recent results. The following controller waits when its turn comes.
 
@@ -147,7 +147,7 @@ from liminal_loop.simulation.engine import Engine
 
 class QuietController:
     def decide(self, context: DecisionContext) -> Action:
-        return {"action": "wait"}
+        return {"action": "move", "target": context.observation["room"]}
 
 world = Engine(controllers={"jay": QuietController()})
 agent, result = world.scheduler.step_decision()
@@ -155,9 +155,9 @@ agent, result = world.scheduler.step_decision()
 
 ### Sight, hearing, and memory
 
-Sight covers a circle around the agent. Walls, voids, tiles marked `blocks_sight`, and closed or locked doors stop rays. The near face of an obstruction is visible. Low desks block walking and allow sight over them. The **V** overlay highlights exactly the coordinates in the observation's `tiles` field. Controllers receive navigational coordinates, visible peers, and interactive fixtures within sight. A document's text and clue become available on a successful adjacent inspection or interaction.
+Sight covers a circle around the agent. Walls, voids, tiles marked `blocks_sight`, and closed or locked doors stop rays. The near face of an obstruction is visible. Low desks block walking and allow sight over them. The **V** overlay highlights exactly the coordinates in the observation's `tiles` field. The renderer and engine retain navigational coordinates; LLM prompts contain named regions, visible peers, and interactive fixture identifiers. A document's text and clue become available on a successful adjacent inspection or interaction.
 
-Room names come from the agent's own position. Sighted thresholds and doors stay in `known_exits` with their coordinates. Room names beyond those thresholds become known on entry. Speech reaches listeners inside their circular hearing range along an unobstructed line. Sound can cross rooms through an open doorway or passage. The default radii are seven tiles for sight and five for hearing. Edit `vision_radius` or `hearing_radius` in `config/simulation.json` or override either value in an agent profile.
+Room names come from the agent's own position. Sighted thresholds and doors stay in `known_exits` with their coordinates. Canonical room names are available as movement targets from the start; visited status is learned on entry. Speech reaches listeners inside their circular hearing range along an unobstructed line. Sound can cross rooms through an open doorway or passage. The default radii are seven tiles for sight and five for hearing. Edit `vision_radius` or `hearing_radius` in `config/simulation.json` or override either value in an agent profile.
 
 | Record | Contents | Lifetime |
 | --- | --- | --- |
@@ -173,27 +173,30 @@ A listener receives the speaker and message. Reading the underlying document is 
 
 | Request | Resolution |
 | --- | --- |
-| `{"action": "explore", "region_id": "r18-13"}` | Walk to the nearest reachable frontier of a personally known exploration region and keep moving without another decision |
-| `{"action": "move_to", "target": [7, 11]}` | Plan a shortest route through remembered walkable tiles, using current sightings to update terrain and avoid visible occupants. A known fixture tile resolves to an inspection instead |
-| `{"action": "inspect", "object_id": "metal_wings"}` | Walk to the nearest reachable inspection position for a visible or personally remembered fixture and inspect it in one decision |
-| `{"action": "interact", "object_id": "left"}` | Operate a reachable door or read a document |
-| `{"action": "interact", "object_id": "hangman_terminal", "input": {"slot": 2, "letter": "G"}}` | Submit a slot and a letter from within reach. Feedback includes the outcome and public display. |
-| `{"action": "speak", "message": "I found a letter."}` | Deliver the message to eligible listeners and record it in the Overseer's transcript |
-| `{"action": "wait"}` | End the decision in place |
+| `{"action":"move","target":"corridor"}` | Travel to a canonical named region using engine-owned navigation |
+| `{"action":"investigate","target":"eden_painting"}` | Approach a personally discovered fixture and inspect it |
+| `{"action":"investigate","target":"hangman_terminal","input":{"slot":2,"letter":"G"}}` | Approach the known terminal and submit an existing puzzle input |
+| `{"action":"speak","target":"mark","text":"Have you found anything?"}` | Address an active nearby character through the existing audible dialogue system |
 
-Every request returns a `Result` with `ok`, `message`, and a structured `observation` of its outcome. A completed movement result includes its target, final position, `arrived` flag, `status` (`arrived` or `interrupted`), the exploration `goal` and an `outcome`. Unknown, occupied, or unreachable destinations can return `ok=False`. The engine checks each step against actual collisions. A field of view grows while a route is in flight: new rooms, fixtures and sightings update perception and memory, but they do not end a targeted route. Only a genuine obstruction interrupts one, and the engine first reroutes up to twice on the same decision. A route that still cannot continue ends with `route_blocked` or `route_obstructed`.
+These are the only provider action verbs. Strict Groq responses wrap the action in `proposal`; investigation uses a required nullable `input` on that wire format. Local validation rejects coordinates, extra arguments, unsupported actions, empty speech and messages over 400 characters. Engine validation checks personal discovery, current accessibility and listener eligibility. Legacy coordinate and interaction commands remain for Overseer controls and internal regression tests, outside the provider schema.
 
-For `inspect`, the engine searches the office geometry for a reachable position on or cardinally adjacent to the fixture. It records sightings along the way and continues through discoveries. If the next step becomes blocked, the engine can replan twice during the same decision. An unreachable approach ends the inspection with `inspection_unreachable`. At arrival the agent must still see the fixture within reach to receive its inspection result.
+Regions come directly from the Tiled Rooms layer: `starting_office`, `corridor`, `west_passage`, `east_passage`, and `exit_lobby`. The engine selects the reachable floor tile closest to the region's geometric center, breaking ties deterministically. Occupied or disconnected candidates are excluded. Already being in the requested region completes without movement. Routes use authoritative geometry and collision checks, with at most two obstacle replans per action. Occupants do not negotiate or yield automatically.
 
-One accepted move can span several tiles. In timed play each clock pulse advances one tile or starts a new action. The next controller runs after the current action finishes and receives a fresh observation. Set `ticks_per_second` in the simulation configuration to adjust the pulse rate. `scheduler.step_decision()` completes one decision without a display or timer. `Engine.advance()` completes a round in sequence. Manual actions can interrupt an active route and leave the next scheduled agent in order.
+Perception updates on every step, including region entry. Visible people and fixtures are learned without reading clue contents. New discoveries and speech do not interrupt travel. The next controller decision receives visited and currently reachable regions, known fixtures, inspections, retained readings, recent events, failed outcomes and the last result; no frontier lists, walkable cells, route traces or coordinates are sent.
 
-The `Puzzle.on_action` hook still records inspections and interactions. The terminal returns `unlock` on completion and `reset` on the sixth fault. An agent at the display can see correct slots. Explicit inspection retains those visible letters. Each submitter privately remembers their own accepted and rejected pairs. Hearing another employee's claim retains the speaker and words.
+Investigation checks personal discovery before routing to an interaction position, then rechecks sight and range at arrival. Static readings already in memory complete without redundant travel. Terminal input keeps the original placement, fault, reset and unlock rules. Investigating a released exit door opens it and walks through its associated exit; locked doors only report their state. No clue is investigated automatically on region entry.
+
+Speech rejects self-targeting, inactive recipients and recipients outside hearing range or line of sight. Nearby bystanders can hear it under the existing rules. Outgoing and heard messages retain their bounded memory windows. Speech submitted by another actor during travel is delivered without cancelling the route; the busy recipient processes retained speech after completion.
+
+`Result` retains `ok`, `message`, and `observation`. High-level outcomes include `action`, named `target`, `status`, and compact arrival observations; failures include a reason. Movement reports `running` until `completed`, `failed`, or `cancelled`. The scheduler requests one decision per action and advances travel locally. Manual takeover and resets can cancel work. Memory persists through the existing in-process `MemoryStore`; active routes do not survive resets.
+
+Future scenarios register room names through the map's Rooms layer and fixtures through Objects plus `config/objects.json`. Fixture inspection and scenario side effects remain engine-owned. Add scenario-specific input validation there rather than exposing navigation cells or creating a second controller interface.
 
 ### Requests, errors and usage
 
 The scheduler pumps one async request between Pygame frames. Accepted multi-tile routes use one decision. Pausing, resetting, taking manual control or quitting cancels pending work and discards stale proposals. Temporary API failures, timeouts and malformed proposals have bounded retries with backoff. Groq's Retry-After deadline applies across all participants. A recognized structured-output failure (`json_validate_failed`, `output_parse_failed`) earns one corrective retry even when the retry budget is spent, and its original category stays in history. An exhausted daily quota is not retried: the entry names the window, limit and usage read from the error body, and the experiment pauses on the same employee with state intact. Minute and request windows keep their normal retry. Exhausting retries leaves the same employee next in line. Inspect **LLM**, then press **N** to retry once through the scheduler or **Space** to resume.
 
-Requests include compact runs of personally observed floor tiles, the employee's readings and placement discoveries, up to eight heard messages, ten recent autobiographical entries, six environmental events and five action results. Only the engine can apply a proposal. An `interact` request for an out-of-reach fixture produces an ordinary failed in-world action.
+Requests include named regions and discovered fixture identifiers, the employee's readings and placement discoveries, up to eight heard messages, ten recent autobiographical entries, six environmental events and five action results. Only the engine can apply a proposal. Investigation automatically approaches a known fixture; an inaccessible target produces a failed in-world action.
 
 Usage counts each request attempt, including retries. The input, output and total token counters use the fields Groq reports, including usage received with an unusable action. A request with missing usage adds zero reported tokens. Model reasoning and raw error bodies stay outside the simulation records.
 
@@ -218,7 +221,7 @@ Run `python -m pytest -q` for the full suite. `python -m pytest -q tests/test_te
 
 The deterministic policy is an exploration baseline. The remote keyboard and scripted tests provide repeatable solutions. Live agents choose their own actions and may fail to escape. Groq access, quotas and reported usage depend on the account. A cancelled request may already have reached the provider. Memories, diagnostics and the completion summary live in process for the duration of the experiment.
 
-Movement already advances locally while a route is in flight. Earlier versions also stopped on repeat room crossings. A familiar boundary now allows travel to continue unless fresh discoveries or obstacles interrupt it. Personal inspection records retain the last inspected door or terminal state for comparison. Recent outcomes identify attempted fixtures and destinations. The prompt keeps the existing eight-message heard-speech window while Office retains the transcript.
+Movement already advances locally while a route is in flight. Earlier versions also stopped on repeat room crossings. A familiar boundary allows travel to continue; discoveries do not interrupt it. Personal inspection records retain the last inspected door or terminal state for comparison. Recent outcomes identify attempted fixtures and destinations. The prompt keeps the existing eight-message heard-speech window while Office retains the transcript.
 
 **LLM** shows attempted, successful, failed and cancelled requests and the latest 24 attempts per participant. Success means a schema-valid model action. Reported totals include usage on invalid proposals. The average uses successful proposals with a reported total or both input and output counts. Cached input and reasoning output are subsets when supplied. Missing counts are unknown. Attempt latency covers the provider call and validation and excludes pacing. A rate-limit entry records safe numeric limit headers, retry delay and disposition. The existing global interval and Retry-After gate apply across participants. Account quotas vary. Historical TPM divides reported tokens by experiment wall time, including pauses, ending at the final escape.
 
@@ -242,7 +245,7 @@ LLM_MAX_OUTPUT_TOKENS=1024
 LLM_MIN_REQUEST_INTERVAL=15
 ```
 
-On the official Groq endpoint the app enables strict schemas and low effort by default for GPT-OSS 120B and 20B. For other model IDs or base URLs it defaults to JSON object mode and omits effort. Explicit incompatible selections fail during configuration. Strict mode uses a required proposal object containing one of five action verbs. The interact verb requires an input field containing either null for an ordinary interaction or a slot and letter for a terminal placement. Local validation enforces coordinate length, text limits and slot bounds, and the engine checks reachability and world state. The mode stays fixed through retries. [Groq structured outputs](https://console.groq.com/docs/structured-outputs) · [Groq reasoning controls](https://console.groq.com/docs/reasoning)
+On the official Groq endpoint the app enables strict schemas and low effort by default for GPT-OSS 120B and 20B. For other model IDs or base URLs it defaults to JSON object mode and omits effort. Explicit incompatible selections fail during configuration. Strict mode uses a required proposal object containing one of three action verbs. Investigation requires a nullable input field on the strict wire format. Local validation enforces named targets, text limits and slot bounds, and the engine checks reachability and world state. The mode stays fixed through retries. [Groq structured outputs](https://console.groq.com/docs/structured-outputs) · [Groq reasoning controls](https://console.groq.com/docs/reasoning)
 
 With the environment activated, run these commands separately when ready to spend tokens. Each starts fresh with the same Jay-only opening decision context. Keep model, temperature, interval, budget and retry count identical.
 
@@ -256,4 +259,4 @@ Repeat each arm to sample variation. Increase the same decision limit for each a
 
 The LLM inspector shows the shared wait deadline, finish status and recent provider failures with safe identifiers and retry disposition. A validation error may include a bounded observation derived from the failed generation. Raw failed text stays private. In the earlier export 14 of 15 JSON errors reached 1,024 output tokens. The export cannot establish why each generation failed. Pacing addresses the separate 429 responses.
 
-Navigation uses runs of personally observed tiles and the engine already plans routes. The export has no per-task reasoning breakdown that would attribute token use to decoding coordinates. Each private prompt includes up to six reachable exploration regions, each with an access frontier, compass direction, path distance, unexplored potential and previous failed attempts, plus a reachable approach for each known fixture that has one. Regions are grouped from the agent's own frontiers and never name a room it has not entered. Movement failures distinguish unobserved destinations, remembered obstructions or visible occupants, and disconnected known floor. The engine recomputes routes on each request.
+Navigation is deterministic and stays outside the model context. Prompts distinguish visited regions and inspected fixtures from available new choices; recent results report failed or redundant actions. Region movement does not expose hidden clue contents or hardcode a solution.

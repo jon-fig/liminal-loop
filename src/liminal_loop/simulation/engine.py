@@ -213,10 +213,14 @@ class Engine:
                             personality=deepcopy(profile["personality"]), preferences=deepcopy(profile["preferences"]))
         previous = self.activity[agent].last_result
         moving = self.movement
+        reachable = routes_from(view["position"], lambda p: p not in self.exit_at and self.passable(p))
+        reachable_regions = {self.map.rooms.get(p) for p in reachable}
         return DecisionContext(identity, view, self.memory[agent].knowledge(),
                                deepcopy(self.memory[agent].entries), asdict(previous) if previous else None,
                                deepcopy(list(self.recent_results[agent])), self.cycle,
-                               regions=self._regions(agent, view),
+                               regions=[dict(id=name, visited=name in self.memory[agent].visited_rooms,
+                                             reachable=name in reachable_regions)
+                                        for name in sorted(set(self.map.rooms.values()))],
                                navigation=dict(goal=moving.goal if moving and moving.agent == agent else None,
                                                destination=self.activity[agent].destination,
                                                active=bool(moving and moving.agent == agent),
@@ -236,6 +240,8 @@ class Engine:
     def act(self, agent, action):
         """Run one submitted action to completion, using the same path as timed play."""
         if self.movement:
+            if isinstance(action, dict) and action.get("action") == "speak" and agent != self.movement.agent:
+                return self._busy_speech(agent, action)
             return Result(False, "Movement in progress")
         if isinstance(agent, str) and agent in self.profiles and agent not in self.escaped:
             self.scheduler.cancel_request()
@@ -247,15 +253,41 @@ class Engine:
     def start_action(self, agent, action):
         if not isinstance(agent, str) or agent not in self.profiles or not isinstance(action, dict):
             return Result(False, "Invalid actor or action")
+        if not isinstance(action.get("action"), str):
+            return Result(False, "Invalid action name", dict(status="failed", reason="invalid_action"))
         if agent in self.escaped:
             return Result(False, "Already escaped")
         if self.movement:
+            if isinstance(action, dict) and action.get("action") == "speak" and agent != self.movement.agent:
+                return self._busy_speech(agent, action)
             return Result(False, "Movement in progress")
         self.tick += 1
         self.activity[agent].observed_before = len(self.memory[agent].observed_tiles)
         self.activity[agent].last_action = deepcopy(action)
         view = self.observe(agent)
         self._learn(agent, view)
+        if action.get("action") in {"move", "investigate"} or (action.get("action") == "speak" and "target" in action):
+            from ..llm.actions import valid_action
+            if not valid_action(action):
+                return self._finish(agent, Result(False, "Malformed action", dict(reason="invalid_action")))
+            target = action["target"]
+            if action["action"] == "move":
+                return self._start_region(agent, target, view)
+            if action["action"] == "investigate":
+                if target not in self.memory[agent].locations:
+                    return self._finish(agent, Result(False, "Unknown target", dict(reason="unknown_target")))
+                if target in self.memory[agent].documents and "input" not in action:
+                    return self._finish(agent, Result(True, "Already investigated; reading retained in memory",
+                                                      dict(reason="already_investigated", id=target)))
+                if "input" in action and target != self.puzzle.config["id"]:
+                    return self._finish(agent, Result(False, "Target does not accept input", dict(reason="invalid_input")))
+                self.movement = Movement(agent, self.memory[agent].locations[target], deque(), view["position"], inspect_id=target)
+                return self.continue_move(view)
+            if target == agent or target not in self.profiles or target in self.escaped:
+                return self._finish(agent, Result(False, "Invalid listener", dict(reason="invalid_target")))
+            if not perception.can_hear(self, target, agent):
+                return self._finish(agent, Result(False, "Listener out of range", dict(reason="out_of_range")))
+            return self._finish(agent, self._apply(agent, dict(action="speak", message=action["text"]), view))
         if action.get("action") == "move_to":
             return self._start_move(agent, action.get("target"), view)
         if action.get("action") == "explore":
@@ -267,6 +299,39 @@ class Engine:
                 self.movement = Movement(agent, locations[key], deque(), view["position"], inspect_id=key)
                 return self.continue_move(view)
         return self._finish(agent, self._apply(agent, action, view))
+
+    def _busy_speech(self, agent, action):
+        """Deliver an out-of-turn message without advancing or cancelling the active route."""
+        from ..llm.actions import valid_action
+        if not isinstance(agent, str) or agent not in self.profiles or agent in self.escaped or not valid_action(action):
+            return Result(False, "Invalid speech", dict(status="failed", reason="invalid_action"))
+        target = action["target"]
+        if target == agent or target not in self.profiles or target in self.escaped:
+            return Result(False, "Invalid listener", dict(status="failed", reason="invalid_target"))
+        if not perception.can_hear(self, target, agent):
+            return Result(False, "Listener out of range", dict(status="failed", reason="out_of_range"))
+        result = self._apply(agent, dict(action="speak", message=action["text"]), self.observe(agent))
+        result.observation.update(action="speak", target=target, status="completed")
+        return result
+
+    def _start_region(self, agent, target, view):
+        cells = {p for p, name in self.map.rooms.items() if name == target and self.map.floor(p)}
+        if not cells:
+            return self._finish(agent, Result(False, "Unknown region", dict(reason="unknown_region")))
+        if view["room"] == target:
+            return self._finish(agent, Result(True, "Already in region", dict(reason="already_in_region")))
+        parents = routes_from(view["position"], lambda p: p not in self.exit_at and self.passable(p))
+        candidates = cells.intersection(parents)
+        if not candidates:
+            return self._finish(agent, Result(False, "Region unreachable", dict(reason="unreachable")))
+        # Stable central arrival, with deterministic fallback if occupied or disconnected.
+        cx = sum(p[0] for p in cells) / len(cells)
+        cy = sum(p[1] for p in cells) / len(cells)
+        arrival = min(candidates, key=lambda p: ((p[0]-cx)**2 + (p[1]-cy)**2, p))
+        self.movement = Movement(agent, arrival, deque(path_to(parents, arrival)), view["position"])
+        self.activity[agent].state = "Moving"
+        self.activity[agent].destination = arrival
+        return self.continue_move(view)
 
     def _start_move(self, agent, target, view):
         if not (isinstance(target, (tuple, list)) and len(target) == 2 and all(type(v) is int for v in target)):
@@ -346,6 +411,8 @@ class Engine:
             return False
         agent = move.agent
         allowed = self.memory[agent].walkable.difference(view["agents"].values())
+        if self.activity[agent].last_action.get("action") == "move":
+            allowed = {p for p in self.map.rooms if p not in self.exit_at and self.passable(p)}
         target = move.target
         if target not in allowed and move.goal:
             match = next((region for region in self._regions(agent, view) if region["id"] == move.goal), None)
@@ -362,7 +429,17 @@ class Engine:
     def _complete_inspection(self, move, view):
         self.movement = None
         action = self.activity[move.agent].last_action
-        return self._finish(move.agent, self._apply(move.agent, action, view))
+        result = self._apply(move.agent, action, view)
+        if action.get("action") == "investigate" and action["target"] in self.doors and result.ok:
+            key = action["target"]
+            if self.doors[key] != Door.LOCKED:
+                self._set_door(key, Door.OPEN)
+                exit_pos = next(p for p, door in self.exit_at.items() if door == key)
+                path = shortest_path(view["position"], exit_pos, self.passable)
+                if path:
+                    self.movement = Movement(move.agent, exit_pos, deque(path), view["position"])
+                    return self.continue_move(view)
+        return self._finish(move.agent, result)
 
     def _plan_inspection(self, move, view):
         """Install a shortest legal approach, or return the final result."""
@@ -434,6 +511,9 @@ class Engine:
             return self._end_move("Arrived", arrived=True)
         moving = Result(True, "Moving", dict(position=step, target=move.target, arrived=False,
                                              goal=move.goal, status="moving"))
+        if self.activity[agent].last_action.get("action") in {"move", "investigate"}:
+            moving.observation.update(status="running", action=self.activity[agent].last_action["action"],
+                                      target=self.activity[agent].last_action["target"])
         if move.inspect_id is not None:
             return moving
         # New rooms, fixtures and sightings are learned in place; only a genuine
@@ -459,11 +539,19 @@ class Engine:
         if escape:
             data.update(status="escaped", **escape)
         self._record_goal(move.agent, move.goal, data["outcome"], self.positions[move.agent])
-        return self._finish(move.agent, Result(move.inspect_id is None, reason, data))
+        return self._finish(move.agent, Result(arrived or escape is not None, reason, data))
 
     def _finish(self, agent, result):
         activity = self.activity[agent]
         action = activity.last_action
+        if action.get("action") in {"move", "investigate"} or "text" in action:
+            result.observation.update(action=action["action"], target=action.get("target"),
+                                      status=("cancelled" if result.observation.get("reason") == "route_interrupted"
+                                              else "completed" if result.ok else "failed"))
+            view = self.observe(agent)
+            result.observation["observations"] = dict(region=view["room"],
+                                                      people=list(view["agents"]),
+                                                      fixtures=[o["id"] for o in view["objects"]])
         activity.last_result = deepcopy(result)
         activity.destination = None
         activity.state = "Awaiting decision"
@@ -488,6 +576,8 @@ class Engine:
         return result
 
     def _puzzle_effect(self, actor, action, result):
+        if action.get("action") == "investigate":
+            action = dict(action="interact" if "input" in action else "inspect", object_id=action.get("target"))
         effect = self.puzzle.on_action(actor, action, result)
         if effect and self.puzzle.status in ("failed", "solved"):
             self.cycle_history.append(dict(cycle=self.cycle, decision=self.tick, status=self.puzzle.status,
@@ -535,6 +625,10 @@ class Engine:
         return result
 
     def _apply(self, agent, action, view):
+        if action.get("action") == "investigate":
+            key = action["target"]
+            action = dict(action="interact" if "input" in action else "inspect", object_id=key,
+                          **({"input": action["input"]} if "input" in action else {}))
         verb = action.get("action")
         if verb in ("inspect", "interact"):
             key = action.get("object_id")
