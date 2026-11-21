@@ -26,6 +26,7 @@ class Settings:
 
     response_format: str = "json_object"
     reasoning_effort: str = "default"
+    trace_path: str = ""
 
     active_agents: tuple[str, ...] = ("jay", "mark", "stan")
 
@@ -72,7 +73,11 @@ class Settings:
         fmt = env.get("LLM_RESPONSE_FORMAT", "json_schema" if supported else "json_object")
         if fmt not in ("json_object", "json_schema") or (fmt == "json_schema" and not supported):
             raise ValueError("LLM_RESPONSE_FORMAT requires json_object, or json_schema on Groq GPT-OSS.")
+        trace = (env.get("LLM_TRACE_PATH") or "").strip()
+        if len(trace) > 512 or "\x00" in trace:
+            raise ValueError("Invalid value for LLM_TRACE_PATH.")
         return cls(active_agents=active, response_format=fmt, reasoning_effort=effort, mode=mode, api_key=key, model=model, base_url=base,
+                   trace_path=trace,
                    temperature=number("LLM_TEMPERATURE", float, cls.temperature, 0, 2),
                    max_output_tokens=number("LLM_MAX_OUTPUT_TOKENS", int, cls.max_output_tokens, 1),
                    timeout=number("LLM_REQUEST_TIMEOUT", float, cls.timeout, .001),

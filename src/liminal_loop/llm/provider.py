@@ -15,7 +15,8 @@ from ..simulation.controller import DecisionError
 
 
 class ProviderError(DecisionError):
-    def __init__(self, message, *, retryable=False, retry_after=0.0, category="provider", limits=None, details=None, usage=None):
+    def __init__(self, message, *, retryable=False, retry_after=0.0, category="provider", limits=None,
+                 details=None, usage=None, session_fatal=False):
         super().__init__(message)
         self.details = details or {}
         self.usage = usage or {}
@@ -23,6 +24,7 @@ class ProviderError(DecisionError):
         self.limits = limits or {}
         self.retryable = retryable
         self.retry_after = retry_after
+        self.session_fatal = session_fatal
 
 
 @dataclass
@@ -47,6 +49,26 @@ def retry_seconds(value):
         except (ValueError, TypeError, OverflowError):
             return 0.0
     return max(0.0, seconds) if math.isfinite(seconds) else 0.0
+
+
+LIMIT_WINDOW = re.compile(r"on (tokens|requests) per (day|minute)", re.IGNORECASE)
+LIMIT_USAGE = re.compile(r"Limit\s+(\d+),\s+Used\s+(\d+)", re.IGNORECASE)
+GENERATION_FAILURES = ("json_validate_failed", "output_parse_failed")
+
+
+def rate_limit_window(message):
+    """The window a provider names in its error body, or None when it does not say."""
+    if not isinstance(message, str) or len(message) > 4096:
+        return None
+    found = LIMIT_WINDOW.search(message)
+    return found.group(2).lower() if found else None
+
+
+def rate_limit_usage(message):
+    if not isinstance(message, str) or len(message) > 4096:
+        return None, None
+    found = LIMIT_USAGE.search(message)
+    return (int(found.group(1)), int(found.group(2))) if found else (None, None)
 
 
 def generation_note(value):
@@ -81,6 +103,7 @@ class GroqProvider:
 
     async def complete(self, messages):
         s = self.settings
+        name = "Groq"
         payload = dict(model=s.model, temperature=s.temperature, max_completion_tokens=s.max_output_tokens,
                        response_format={"type": "json_object"}, tool_choice="none", messages=messages)
         if s.response_format == "json_schema":
@@ -92,9 +115,9 @@ class GroqProvider:
                 response = await client.post(s.base_url + "/chat/completions", json=payload,
                                              headers={"Authorization": "Bearer " + s.api_key})
         except httpx.TimeoutException:
-            raise ProviderError("Groq request timed out.", retryable=True, category="timeout") from None
+            raise ProviderError(f"{name} request timed out.", retryable=True, category="timeout") from None
         except httpx.RequestError:
-            raise ProviderError("Could not connect to Groq.", retryable=True, category="connection") from None
+            raise ProviderError(f"Could not connect to {name}.", retryable=True, category="connection") from None
 
         status = response.status_code
         try:
@@ -113,25 +136,41 @@ class GroqProvider:
                     value = response.headers.get(name, "")
                     if value.isascii() and value.isdecimal() and len(value) <= 16:
                         limits[name] = int(value)
+            message = error.get("message") if isinstance(error, dict) else None
+            window = rate_limit_window(message)
+            limit, used = rate_limit_usage(message) if window else (None, None)
+            if window:
+                limits["window"] = window
+                limits["limit"] = limit
+                limits["used"] = used
             category = "quota" if quota else "rate_limit" if status == 429 else f"http_{status}"
             reason = category.replace("_", " ") if quota or status == 429 else "request error"
             details = dict(http_status=status, code=safe_identifier(code, s.api_key),
                            error_type=safe_identifier(error.get("type"), s.api_key) if isinstance(error, dict) else None,
                            request_id=safe_identifier(response.headers.get("x-request-id") or
                                (data.get("request_id") if isinstance(data, dict) else None), s.api_key))
-            if code == "json_validate_failed":
+            if code in GENERATION_FAILURES:
                 category = code
                 reason = generation_note(error.get("failed_generation"))
+                retry = True
             elif status == 404 or code in ("model_not_found", "model_decommissioned", "model_permission_blocked"):
                 reason = "model unavailable"
             elif status in (401, 403):
                 reason = "denied access"
-            raise ProviderError(f"Groq {reason} for {s.model} (HTTP {status}).", retryable=retry and not quota,
+            fatal = window == "day"
+            text = f"{name} {reason} for {s.model} (HTTP {status})."
+            if fatal:
+                category = "quota_exhausted"
+                used_text = f" {used}/{limit}" if used is not None and limit else ""
+                text = (f"{name} daily quota exhausted for {s.model}{used_text}. "
+                        "Not retrying; the provider must reset the window.")
+            raise ProviderError(text, retryable=retry and not quota and not fatal,
                                 category=category, limits=limits, details=details,
                                 usage=data.get("usage") if isinstance(data, dict) and isinstance(data.get("usage"), dict) else {},
-                                retry_after=retry_seconds(response.headers.get("retry-after")))
+                                retry_after=retry_seconds(response.headers.get("retry-after")),
+                                session_fatal=fatal)
         if not isinstance(data, dict):
-            raise ProviderError("Groq returned an invalid response envelope.", retryable=True)
+            raise ProviderError(f"{name} returned an invalid response envelope.", retryable=True)
         usage = data.get("usage")
         finish = "unknown"
         try:

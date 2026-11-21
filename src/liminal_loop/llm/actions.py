@@ -64,7 +64,13 @@ STRICT_FORMAT = {"type": "json_schema", "json_schema": {
 
 def parse_action(content, secret, wrapped=False):
     if not isinstance(content, str) or len(content) > 8192:
-        raise DecisionError("Groq returned an incomplete or oversized action.")
+        raise DecisionError("The provider returned an incomplete or oversized action.")
+    if not wrapped:
+        # Some OpenAI-compatible providers fence JSON despite a JSON-object request.
+        # Unwrapping a single fence still leaves every schema check in force below.
+        text = content.strip()
+        if text.startswith("```") and text.endswith("```") and len(text.splitlines()) >= 3:
+            content = "\n".join(text.splitlines()[1:-1])
     def reject_number(value):
         raise ValueError
     def unique_keys(pairs):

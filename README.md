@@ -53,6 +53,7 @@ The CLI reads `.env` in its working directory with python-dotenv. Exported envir
 | `LLM_REQUEST_TIMEOUT` | `60` | Deadline in seconds for each network attempt |
 | `LLM_MIN_REQUEST_INTERVAL` | `2` | Minimum seconds between request starts, shared by all agents |
 | `LLM_MAX_RETRIES` | `2` | Additional attempts per decision, configurable from 0 to 10 |
+| `LLM_TRACE_PATH` | empty | Optional JSONL file for one credential-free trace line per decision |
 
 Groq supports strict structured outputs on its GPT-OSS models. The client calls the OpenAI-compatible `/chat/completions` endpoint with tool use disabled and validates the returned JSON locally. Account access and rate limits vary. Authentication and unavailable-model errors pause the experiment on the same agent. [Groq model card](https://console.groq.com/docs/model/openai/gpt-oss-120b) · [API reference](https://console.groq.com/docs/api-reference) · [Account rate limits](https://console.groq.com/docs/rate-limits)
 
@@ -185,7 +186,7 @@ The `Puzzle.on_action` hook still records inspections and interactions. The term
 
 ### Requests, errors and usage
 
-The scheduler pumps one async request between Pygame frames. Accepted multi-tile routes use one decision. Pausing, resetting, taking manual control or quitting cancels pending work and discards stale proposals. Temporary API failures, timeouts and malformed proposals have bounded retries with backoff. Groq's Retry-After deadline applies across all participants. Exhausting retries leaves the same employee next in line. Inspect **LLM**, then press **N** to retry once through the scheduler or **Space** to resume.
+The scheduler pumps one async request between Pygame frames. Accepted multi-tile routes use one decision. Pausing, resetting, taking manual control or quitting cancels pending work and discards stale proposals. Temporary API failures, timeouts and malformed proposals have bounded retries with backoff. Groq's Retry-After deadline applies across all participants. A recognized structured-output failure (`json_validate_failed`, `output_parse_failed`) earns one corrective retry even when the retry budget is spent, and its original category stays in history. An exhausted daily quota is not retried: the entry names the window, limit and usage read from the error body, and the experiment pauses on the same employee with state intact. Minute and request windows keep their normal retry. Exhausting retries leaves the same employee next in line. Inspect **LLM**, then press **N** to retry once through the scheduler or **Space** to resume.
 
 Requests include compact runs of personally observed floor tiles, the employee's readings and placement discoveries, up to eight heard messages, ten recent autobiographical entries, six environmental events and five action results. Only the engine can apply a proposal. An `interact` request for an out-of-reach fixture produces an ordinary failed in-world action.
 
@@ -219,6 +220,8 @@ Movement already advances locally while a route is in flight. Earlier versions a
 The **Activity** tab lists five recent world results, including movement endpoints and discoveries, and identifies which decision ticks were included in the latest model attempt. Employees retain their last four outgoing statements alongside the eight messages they personally heard.
 
 Open **Prompt** for the selected participant’s latest sanitized outbound messages, including retry instructions. Scroll with the wheel or PgDn. Section sizes are serialized character counts. The inspector retains one prompt per agent up to 131,072 content characters. Larger requests show their size.
+
+Set `LLM_TRACE_PATH` (for example `.trace/decisions.jsonl`) to append one JSON line per decision: agent, sequence, action, navigation goal, movement outcome, discoveries, prompt characters, reported tokens, latency and error category. Tracing is off by default, `.trace/` is ignored by Git, and credentials or raw provider bodies never enter the trace.
 
 ### Compare Groq decisions
 

@@ -141,8 +141,9 @@ def test_comparison_counts_world_rejections_and_failed_usage():
     e.controllers.update(groq_controllers(s, e.profiles, GroqProvider(s, httpx.MockTransport(reply))))
     try:
         report = measure(e, 3)
-        assert (report["requests"], report["accepted_actions"], report["world_rejections"], report["json_failures"]) == (3,1,1,1)
-        assert report["reported_tokens_per_accepted"] == 25
+        # The recognized schema failure earns exactly one corrective retry.
+        assert (report["requests"], report["accepted_actions"], report["world_rejections"], report["json_failures"]) == (4,1,1,2)
+        assert report["reported_tokens_per_accepted"] == 30
     finally:
         e.scheduler.close()
 
