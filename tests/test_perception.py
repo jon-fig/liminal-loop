@@ -50,7 +50,7 @@ class PerceptionTests(unittest.TestCase):
         self.assertIn((30, 3), view["tiles"])
         self.assertNotIn((30, 3), view["walkable"])
         self.assertNotIn("mark", view["agents"])
-        self.assertNotIn("west_passage", json.dumps(asdict(self.e.context("jay"))))
+        self.assertNotIn("west_passage", self.e.context("jay").knowledge["visited_rooms"])
         self.assertTrue(self.e.act("jay", {"action": "interact", "object_id": "left"}).ok)
         view = self.e.observe("jay")
         self.assertEqual(view["agents"], {"mark": (30, 2)})
@@ -71,7 +71,7 @@ class PerceptionTests(unittest.TestCase):
         self.assertEqual(original, altered)
         payload = json.dumps(asdict(altered))
         for hidden in ("PRIVATE OTHER DOCUMENT", "HIDDEN FIXTURE", "OFFSITE MESSAGE",
-                       "counterparts", "west_passage", "Furniture", "atlas", '"color"', '"listeners"'):
+                       "counterparts", "Furniture", "atlas", '"color"', '"listeners"'):
             self.assertNotIn(hidden, payload)
         self.assertFalse(any("clue" in o or "content" in o or "description" in o
                              for o in altered.observation["objects"]))
@@ -108,7 +108,7 @@ class PerceptionTests(unittest.TestCase):
         context = self.e.context("jay")
         self.assertEqual(context.observation["known_exits"], {"west_threshold": (18, 14)})
         self.assertEqual(context.knowledge["visited_rooms"], ["starting_office"])
-        self.assertNotIn("corridor", json.dumps(asdict(context)))
+        self.assertNotIn("corridor", context.knowledge["visited_rooms"])
         self.e.reset()
         current = self.e.observe("jay")
         self.assertNotIn((18, 14), current["tiles"])

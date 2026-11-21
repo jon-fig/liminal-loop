@@ -1,10 +1,8 @@
 """Controller boundary. All fields are private snapshots made for one actor."""
-from collections import Counter
 from collections.abc import Awaitable
 from dataclasses import dataclass, field
 from typing import Literal, NotRequired, Protocol, TypedDict
 
-from ..world.grid import distance, neighbors, routes_from
 from ..world.map_loader import Point
 from .perception import Observation
 
@@ -36,9 +34,10 @@ class Placement(TypedDict):
 
 
 class Action(TypedDict):
-    action: Literal["explore", "move_to", "inspect", "interact", "speak", "wait"]
+    action: Literal["move", "investigate", "explore", "move_to", "inspect", "interact", "speak", "wait"]
     region_id: NotRequired[str]
-    target: NotRequired[Point]
+    target: NotRequired[Point | str]
+    text: NotRequired[str]
     object_id: NotRequired[str]
     message: NotRequired[str]
     input: NotRequired[Placement]
@@ -74,42 +73,11 @@ class DecisionError(Exception):
 
 class DeterministicController:
     def decide(self, context: DecisionContext) -> Action:
-        view = context.observation
-        knowledge = context.knowledge
-        preferences = context.identity["preferences"]
-        pos = view["position"]
-        peers = view["agents"].values()
-        previous = (context.last_result or {}).get("observation", {})
-        if "content" in previous and peers:
-            return {"action": "speak", "message": f'I read the {previous["name"].lower()}.'}
-
-        documents = [o for o in view["objects"]
-                     if o["kind"] in {"document", "painting"} and o["id"] not in knowledge["documents"]]
-        for obj in sorted(documents, key=lambda o: o["distance"]):
-            if obj["near"]:
-                return {"action": "inspect", "object_id": obj["id"]}
-        for obj in view["objects"]:
-            if obj["near"] and obj.get("state") == "CLOSED":
-                return {"action": "interact", "object_id": obj["id"]}
-
-        ground = set(knowledge["walkable"]).difference(peers)
-        reachable = routes_from(pos, ground.__contains__)
-        approaches = [p for obj in documents for p in neighbors(obj["pos"]) if p in reachable]
-        if approaches:
-            return {"action": "move_to", "target": min(approaches, key=lambda p: distance(p, pos))}
-
-        visited = set(knowledge["visited_tiles"])
-        visible = set(view["walkable"])
-        heard = Counter(ev["speaker"] for ev in view["recent_events"] if ev["kind"] == "speech")
-        # Familiar voices gently influence a tie between otherwise equal exploration targets.
-        company = {a: preferences["company"] + min(3, heard[a])/2 for a in view["agents"]}
-
-        def preference(p):
-            social = -sum(company[a] * distance(p, other) for a, other in view["agents"].items())
-            return (p not in visited, p in visible, -abs(distance(p, pos) - preferences["travel_distance"]),
-                    social)
-
-        candidates = [p for p in reachable if p != pos]
-        if candidates:
-            return {"action": "move_to", "target": max(candidates, key=preference)}
-        return {"action": "wait"}
+        """Offline exploration policy; no puzzle solution or coordinate choices."""
+        for key in context.knowledge["locations"]:
+            if key not in context.knowledge["inspections"]:
+                return {"action": "investigate", "target": key}
+        for region in context.regions:
+            if not region["visited"] and region.get("reachable", True):
+                return {"action": "move", "target": region["id"]}
+        return {"action": "move", "target": context.observation["room"]}

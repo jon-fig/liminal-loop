@@ -22,7 +22,7 @@ def test_one_model_request_walks_from_spawn_and_reads_painting_once():
 
     def respond(request):
         requests.append(json.loads(request.content))
-        content = json.dumps({"proposal": inspect("eden_painting")})
+        content = json.dumps({"proposal": dict(action="investigate", target="eden_painting", input=None)})
         return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": content}}]})
 
     settings = Settings(mode="llm", api_key="mock", min_interval=0, max_retries=0, response_format="json_schema")
@@ -53,7 +53,7 @@ def test_one_model_request_walks_from_spawn_and_reads_painting_once():
             assert scheduler.next_agent == "mark"
             assert not engine.notes["mark"] and not engine.notes["stan"]
             prompt = json.loads(messages_for(engine.context("jay"))[1]["content"])
-            assert prompt["last_result"]["ok"] and prompt["last_result"]["object_id"] == "eden_painting"
+            assert prompt["last_result"]["ok"] and prompt["last_result"]["target"] == "eden_painting"
             assert prompt["readings"]["eden_painting"] == engine.notes["jay"]["eden_painting"]
     finally:
         scheduler.close()

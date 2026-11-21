@@ -22,7 +22,7 @@ def test_mixed_attempts_prompt_privacy_and_display():
                                                 "x-ratelimit-limit-requests":key})
         usage = {"prompt_tokens":12, "completion_tokens":8, "total_tokens":20,
                  "prompt_tokens_details":{"cached_tokens":7}, "completion_tokens_details":{"reasoning_tokens":5}}
-        msg = '{"action":"wait"}' if len(sent) <= 2 else "{}"
+        msg = '{"action":"move","target":"starting_office"}' if len(sent) <= 2 else "{}"
         return httpx.Response(200, json={"usage":{} if len(sent)==2 else usage,
                                          "choices":[{"finish_reason":"stop","message":{"content":msg}}]})
     e = Engine(active_agents=["stan"])
@@ -94,14 +94,13 @@ def test_strict_contract_and_model_controls(tmp_path):
         assert fmt["type"] == "json_schema" and fmt["json_schema"]["strict"]
         branches = fmt["json_schema"]["schema"]["properties"]["proposal"]["anyOf"]
         tags = [tag for branch in branches for tag in branch["properties"]["action"]["enum"]]
-        assert sorted(tags) == ["explore", "inspect", "interact", "move_to", "speak", "wait"]
-        for action in [dict(action="wait"), dict(action="explore", region_id="r18-13"),
-                       dict(action="move_to", target=[3, 4]),
-                       dict(action="inspect", object_id="fixture"), dict(action="interact", object_id="door"),
-                       dict(action="speak", message="Hello"), dict(action="interact", object_id="terminal",
-                                                                  input=dict(slot=0, letter="V"))]:
+        assert sorted(tags) == ["investigate", "move", "speak"]
+        for action in [dict(action="move", target="corridor"),
+                       dict(action="investigate", target="fixture"),
+                       dict(action="speak", target="mark", text="Hello"),
+                       dict(action="investigate", target="terminal", input=dict(slot=0, letter="V"))]:
             wire_action = dict(action)
-            if action["action"] == "interact":
+            if action["action"] == "investigate":
                 wire_action.setdefault("input", None)
             wrapped = {"proposal": wire_action}
             validate(wrapped, fmt["json_schema"]["schema"])
@@ -129,7 +128,7 @@ def test_comparison_counts_world_rejections_and_failed_usage():
     import runpy
     from pathlib import Path
     measure = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tools/compare_decisions.py"))["measure"]
-    actions = iter([{"action": "wait"}, {"action": "inspect", "object_id": "unknown"}])
+    actions = iter([{"action": "move", "target": "starting_office"}, {"action": "investigate", "target": "unknown"}])
     def reply(req):
         action = next(actions, None)
         if action is None:
@@ -153,7 +152,7 @@ def test_nullable_interaction_input_is_strict_wire_format_only():
     from liminal_loop.llm.actions import parse_action
     from liminal_loop.simulation.controller import DecisionError
 
-    action = dict(action="interact", object_id="hangman_terminal")
+    action = dict(action="investigate", target="hangman_terminal")
     assert parse_action(json.dumps(action), "") == action
     with pytest.raises(DecisionError):
         parse_action(json.dumps(dict(action, input=None)), "")

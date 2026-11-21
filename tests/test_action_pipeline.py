@@ -13,21 +13,12 @@ def personal(engine, agent):
     return json.loads(messages_for(engine.context(agent))[1]["content"])
 
 
-def test_private_frontiers_are_reachable_and_adjacent_to_unseen_tiles():
+def test_private_prompt_excludes_navigation_cells():
     engine = Engine()
-    for agent, position in engine.positions.items():
-        memory = engine.memory[agent]
-        allowed = memory.walkable.difference(engine.observe(agent)["agents"].values())
-        reachable = routes_from(position, allowed.__contains__)
+    for agent in engine.profiles:
         prompt = personal(engine, agent)
-        assert prompt["frontiers"]
-        for target in map(tuple, prompt["frontiers"]):
-            assert target in reachable
-            assert any(p not in memory.observed_tiles for p in neighbors(target))
-        for fixture, target in prompt["approaches"].items():
-            assert tuple(target) in reachable
-            assert tuple(target) in {memory.locations[fixture], *neighbors(memory.locations[fixture])}
-    assert engine.act("jay", dict(action="move_to", target=[8, 14])).observation["reason"] == "destination_blocked"
+        assert {r["id"] for r in prompt["regions"]} == set(engine.map.rooms.values())
+        assert not {"frontiers", "approaches", "adjacent_steps", "visible_walkable", "position"} & prompt.keys()
 
 
 def test_outgoing_questions_outlive_result_window_without_implying_receipt():
@@ -56,9 +47,9 @@ def test_mock_frontier_discovery_reading_and_recovery():
 
     prompts = []
     actions = iter([
-        dict(action="inspect", object_id="release_record"),
-        dict(action="move_to", target=[-1, -1]),
-        dict(action="explore", region_id=None),
+        dict(action="investigate", target="release_record"),
+        dict(action="move", target="missing"),
+        dict(action="move", target="corridor"),
     ])
 
     def reply(request):
@@ -76,11 +67,11 @@ def test_mock_frontier_discovery_reading_and_recovery():
     try:
         results = [engine.scheduler.step_decision()[1] for _ in range(3)]
         assert prompts[0]["last_result"]["discovered"] == ["release_record"]
-        assert prompts[0]["last_result"]["new_tiles"] > 0
+        assert "new_tiles" not in prompts[0]["last_result"]
         assert prompts[1]["readings"]["release_record"] == "June 14, 1968"
-        assert not results[1].ok and results[1].observation["reason"] == "destination_unknown"
-        assert results[2].ok and prompts[2]["last_result"]["reason"] == "destination_unknown"
-        assert prompts[2]["regions"] and results[2].observation["goal"]
+        assert not results[1].ok and results[1].observation["reason"] == "unknown_region"
+        assert results[2].ok and prompts[2]["last_result"]["reason"] == "unknown_region"
+        assert prompts[2]["regions"] and results[2].observation["target"]
         assert engine.controllers["jay"].stats.history[-1]["feedback_ticks"] == [1, 2, 3]
         assert [r["world_tick"] for r in engine.controllers["jay"].stats.history] == [2, 3, 4]
         assert len(prompts) == 3 and engine.tick == 4

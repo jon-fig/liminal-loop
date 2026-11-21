@@ -18,17 +18,22 @@ def action_schema(verb, **fields):
 
 OBJECT_ID = {"type": "string", "minLength": 1, "maxLength": 80}
 ACTION_SCHEMA = {"oneOf": [
-    action_schema("explore", region_id={"type": "string", "pattern": r"^r-?\d+-?\d+$", "maxLength": 40}),
-    action_schema("move_to", target={"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}),
-    action_schema("inspect", object_id=OBJECT_ID),
-    action_schema("interact", object_id=OBJECT_ID),
-    action_schema("interact", object_id=OBJECT_ID,
+    action_schema("move", target=OBJECT_ID),
+    action_schema("investigate", target=OBJECT_ID),
+    action_schema("investigate", target=OBJECT_ID,
                   input=object_schema(slot={"type": "integer", "minimum": 0, "maximum": SLOTS-1},
                                       letter={"enum": list(LETTERS)})),
-    action_schema("speak", message={"type": "string", "pattern": r"\S", "maxLength": 400}),
-    action_schema("wait"),
+    action_schema("speak", target=OBJECT_ID, text={"type": "string", "pattern": r"\S", "maxLength": 400}),
 ]}
 _VALIDATOR = Draft202012Validator(ACTION_SCHEMA)
+
+
+def valid_action(action):
+    """Shared structural validation for provider proposals and engine submissions."""
+    if not _VALIDATOR.is_valid(action):
+        return False
+    return all(not any((ord(c) < 32 and c not in "\n\t") or 0xd800 <= ord(c) <= 0xdfff for c in value)
+               for value in (action.get("text", ""), action.get("target", "")))
 
 
 def provider_schema(node):
@@ -48,7 +53,7 @@ def strict_action_branches():
     branches = []
     for local in ACTION_SCHEMA["oneOf"]:
         fields = local["properties"]
-        if fields["action"]["const"] == "interact" and "input" not in fields:
+        if fields["action"]["const"] == "investigate" and "input" not in fields:
             continue  # The nullable input below covers ordinary interactions.
         branch = provider_schema(local)
         if "input" in fields:
@@ -85,16 +90,16 @@ def parse_action(content, secret, wrapped=False):
         raise DecisionError("Groq returned invalid action JSON.") from None
     if wrapped and isinstance(action, dict) and set(action) == {"proposal"}:
         action = action["proposal"]
-        if isinstance(action, dict) and action.get("action") == "interact":
+        if isinstance(action, dict) and action.get("action") == "investigate":
             if "input" not in action:
                 raise DecisionError("Groq omitted the required interaction input.")
             if action["input"] is None:
                 del action["input"]
     elif wrapped:
         raise DecisionError("Groq returned an invalid action envelope.")
-    if not _VALIDATOR.is_valid(action):
+    if not valid_action(action):
         raise DecisionError("Groq returned an action outside the action schema.")
-    for value in (action.get("message", ""), action.get("object_id", "")):
+    for value in (action.get("text", ""), action.get("target", "")):
         if any((ord(c) < 32 and c not in "\n\t") or 0xd800 <= ord(c) <= 0xdfff for c in value):
             raise DecisionError("Groq returned an invalid text character.")
     # Check decoded strings as JSON can escape individual characters.

@@ -10,31 +10,25 @@ def prompt(engine, agent):
     return json.loads(messages_for(engine.context(agent))[1]["content"])
 
 
-def test_regions_group_reachable_frontiers_with_direction_and_distance():
+def test_regions_are_canonical_and_record_visits():
     engine = Engine()
     regions = engine.context("jay").regions
-    assert regions
-    assert [r["distance"] for r in regions] == sorted(r["distance"] for r in regions)
-    assert len({r["id"] for r in regions}) == len({tuple(r["at"]) for r in regions}) == len(regions)
-    assert all(r["direction"] in "NSEW" and r["unexplored"] > 0 for r in regions)
-    memory = engine.memory["jay"]
-    reachable = routes_from(engine.positions["jay"], memory.walkable.__contains__)
-    assert all(tuple(r["at"]) in reachable for r in regions)
-    view = prompt(engine, "jay")
-    assert [r["at"] for r in view["regions"]] == view["frontiers"]
+    assert {r["id"] for r in regions} == set(engine.map.rooms.values())
+    assert [r["id"] for r in regions if r["visited"]] == ["starting_office"]
+    assert all(set(r) == {"id", "visited", "reachable"} for r in regions)
+    assert "frontiers" not in prompt(engine, "jay")
 
 
-def test_explore_crosses_a_room_boundary_in_one_decision():
+def test_move_crosses_a_room_boundary_in_one_decision():
     engine = Engine(active_agents=["jay"])
-    engine.positions["jay"] = (17, 14)
-    region = max(engine.context("jay").regions, key=lambda r: r["distance"])
-    tick = engine.tick
-    result = engine.act("jay", {"action": "explore", "region_id": region["id"]})
-    assert result.ok and result.observation["arrived"]
-    assert result.observation["goal"] == region["id"]
-    assert engine.positions["jay"] == tuple(region["at"])
-    assert engine.tick == tick + 1
-    assert engine.context("jay").navigation["recent"][-1]["outcome"] == "arrived"
+    result = engine.act("jay", {"action": "move", "target": "corridor"})
+    assert result.ok and result.observation["status"] == "completed"
+    assert engine.observe("jay")["room"] == "corridor"
+    assert engine.tick == 1
+    before = engine.positions["jay"]
+    result = engine.act("jay", {"action": "move", "target": "corridor"})
+    assert result.observation["reason"] == "already_in_region"
+    assert engine.positions["jay"] == before
 
 
 def test_route_replans_around_an_occupant_without_a_new_decision():
@@ -67,7 +61,6 @@ def test_move_to_a_fixture_tile_becomes_an_inspection():
 
 def test_goal_history_reaches_the_next_prompt():
     engine = Engine(active_agents=["jay"])
-    region = engine.context("jay").regions[0]
-    engine.act("jay", {"action": "explore", "region_id": region["id"]})
-    goals = prompt(engine, "jay")["recent_goals"]
-    assert goals[-1]["goal"] == region["id"] and goals[-1]["outcome"] == "arrived"
+    engine.act("jay", {"action": "move", "target": "corridor"})
+    result = prompt(engine, "jay")["last_result"]
+    assert result["target"] == "corridor" and result["status"] == "completed"
