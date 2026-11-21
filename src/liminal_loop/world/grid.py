@@ -22,6 +22,20 @@ def routes_from(start, passable, goal=None):
                 queue.append(p)
     return parents
 
+def routes_with_depth(start, passable):
+    """Breadth-first predecessor tree and path lengths from start."""
+    queue = deque([start])
+    parents = {start: None}
+    depth = {start: 0}
+    while queue:
+        pos = queue.popleft()
+        for p in neighbors(pos):
+            if p not in parents and passable(p):
+                parents[p] = pos
+                depth[p] = depth[pos] + 1
+                queue.append(p)
+    return parents, depth
+
 def shortest_path(start, goal, passable):
     """Return steps after start, or None if goal is unreachable."""
     parents = routes_from(start, passable, goal)

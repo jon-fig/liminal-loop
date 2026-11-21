@@ -7,9 +7,9 @@ from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from ..world.grid import line_of_sight, neighbors, path_to, routes_from, shortest_path
+from ..world.grid import line_of_sight, neighbors, path_to, routes_from, routes_with_depth, shortest_path
 from ..world.map_loader import Point, load_map
-from . import perception
+from . import exploration, perception
 from .controller import Controller, DecisionContext, DeterministicController, Identity, Result
 from .memory import AgentMemory, InMemoryStore, MemoryStore
 from .puzzle import Puzzle
@@ -18,6 +18,7 @@ from .scheduler import DecisionScheduler
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_INSPECTION_REPLANS = 2
+MAX_ROUTE_REPLANS = 2
 
 
 class Door(StrEnum):
@@ -42,6 +43,7 @@ class Movement:
     steps: deque[Point]
     start: Point
     inspect_id: str | None = None
+    goal: str | None = None
     replans: int = 0
 
 
@@ -77,6 +79,7 @@ class Engine:
     def _start_experiment(self):
         self.started_at = time.monotonic()
         self.finished_at = None
+        self.goals = {a: deque(maxlen=8) for a in self.profiles}
         self.events = deque(maxlen=512)
         self.conversation = []
         self.attempts = deque(maxlen=128)
@@ -209,9 +212,15 @@ class Engine:
         identity = Identity(id=agent, name=profile["name"], gender=profile["gender"],
                             personality=deepcopy(profile["personality"]), preferences=deepcopy(profile["preferences"]))
         previous = self.activity[agent].last_result
+        moving = self.movement
         return DecisionContext(identity, view, self.memory[agent].knowledge(),
                                deepcopy(self.memory[agent].entries), asdict(previous) if previous else None,
-                               deepcopy(list(self.recent_results[agent])), self.cycle)
+                               deepcopy(list(self.recent_results[agent])), self.cycle,
+                               regions=self._regions(agent, view),
+                               navigation=dict(goal=moving.goal if moving and moving.agent == agent else None,
+                                               destination=self.activity[agent].destination,
+                                               active=bool(moving and moving.agent == agent),
+                                               recent=deepcopy(list(self.goals[agent]))[-4:]))
 
     def advance(self, manual=None):
         """Run a round of sequential decisions. A puzzle reset ends the round early."""
@@ -249,6 +258,8 @@ class Engine:
         self._learn(agent, view)
         if action.get("action") == "move_to":
             return self._start_move(agent, action.get("target"), view)
+        if action.get("action") == "explore":
+            return self._start_explore(agent, action.get("region_id"), view)
         if action.get("action") == "inspect":
             key = action.get("object_id")
             locations = self.memory[agent].locations
@@ -261,6 +272,14 @@ class Engine:
         if not (isinstance(target, (tuple, list)) and len(target) == 2 and all(type(v) is int for v in target)):
             return self._finish(agent, Result(False, "Expected a grid coordinate"))
         target = tuple(target)
+        # A fixture tile is solid. Treat a requested fixture as an inspection so
+        # the engine walks to a legal approach instead of rejecting the turn.
+        fixture = next((k for k, pos in self.memory[agent].locations.items()
+                        if pos == target and target not in self.memory[agent].walkable), None)
+        if fixture is not None:
+            self.movement = Movement(agent, target, deque(), view["position"], inspect_id=fixture)
+            self.activity[agent].last_action = dict(action="inspect", object_id=fixture)
+            return self.continue_move(view)
         allowed = self.memory[agent].walkable.difference(view["agents"].values())
         path = shortest_path(view["position"], target, allowed.__contains__) if target in allowed else None
         if path is None:
@@ -279,6 +298,66 @@ class Engine:
         self.activity[agent].state = "Moving"
         self.activity[agent].destination = target
         return self.continue_move(view)
+
+    def _regions(self, agent, view):
+        """Personal exploration regions plus how often a journey there failed."""
+        walkable = self.memory[agent].walkable
+        regions = exploration.regions(view["position"], walkable.difference(view["agents"].values()),
+                                      self.memory[agent].observed_tiles)
+        failed = {g["goal"] for g in self.goals[agent] if g.get("outcome") != "arrived"}
+        for region in regions:
+            region["attempts"] = sum(1 for g in self.goals[agent] if g["goal"] == region["id"])
+            region["failed_before"] = region["id"] in failed
+        return regions
+
+    def _record_goal(self, agent, goal, outcome, position):
+        if goal:
+            self.goals[agent].append(dict(goal=goal, outcome=outcome, tick=self.tick,
+                                         position=list(position)))
+
+    def _start_explore(self, agent, region_id, view):
+        if not isinstance(region_id, str) or not 1 <= len(region_id) <= 40:
+            return self._finish(agent, Result(False, "Expected an exploration region identifier.",
+                                              dict(reason="region_invalid", position=view["position"])))
+        regions = self._regions(agent, view)
+        match = next((region for region in regions if region["id"] == region_id), None)
+        if match is None:
+            self._record_goal(agent, region_id, "region_unknown", view["position"])
+            return self._finish(agent, Result(False, f"Exploration region {region_id!r} is not available.",
+                                              dict(reason="region_unknown", position=view["position"],
+                                                   regions=[region["id"] for region in regions])))
+        allowed = self.memory[agent].walkable.difference(view["agents"].values())
+        parents, _ = routes_with_depth(view["position"], allowed.__contains__)
+        path = path_to(parents, tuple(match["at"]))
+        if not path:
+            self._record_goal(agent, region_id, "arrived", view["position"])
+            return self._finish(agent, Result(True, "Already at that region's frontier.",
+                                              dict(reason="region_arrived", position=view["position"],
+                                                   region=region_id, arrived=True, status="arrived",
+                                                   outcome="arrived", goal=region_id)))
+        self.movement = Movement(agent, tuple(match["at"]), deque(path), view["position"], goal=region_id)
+        self.activity[agent].state = "Moving"
+        self.activity[agent].destination = tuple(match["at"])
+        return self.continue_move(view)
+
+    def _replan(self, move, view):
+        """Bounded reroute to the same goal after a step became impassable."""
+        if move.replans >= MAX_ROUTE_REPLANS:
+            return False
+        agent = move.agent
+        allowed = self.memory[agent].walkable.difference(view["agents"].values())
+        target = move.target
+        if target not in allowed and move.goal:
+            match = next((region for region in self._regions(agent, view) if region["id"] == move.goal), None)
+            target = tuple(match["at"]) if match else None
+        path = shortest_path(view["position"], target, allowed.__contains__) if target in allowed else None
+        if not path:
+            return False
+        move.replans += 1
+        move.target = target
+        move.steps = deque(path)
+        self.activity[agent].destination = target
+        return True
 
     def _complete_inspection(self, move, view):
         self.movement = None
@@ -323,14 +402,13 @@ class Engine:
         if not move.steps or not self.passable(move.steps[0]):
             if move.steps:
                 before = self._sense_all()[agent]
-            if move.inspect_id is None:
-                return self.interrupt_move("Way blocked")
-            result = self._plan_inspection(move, before)
-            if result is not None:
-                return result
+            if move.inspect_id is not None:
+                result = self._plan_inspection(move, before)
+                if result is not None:
+                    return result
+            elif not self._replan(move, before):
+                return self._end_move("The route is blocked.", arrived=False, reason_code="route_blocked")
         step = move.steps[0]
-        new_room = self.map.rooms.get(step) not in self.memory[agent].visited_rooms
-        known_objects = set(self.memory[agent].locations)
         move.steps.popleft()
         self.positions[agent] = step
         after = self._sense_all()[agent]
@@ -354,33 +432,33 @@ class Engine:
             if move.inspect_id is not None:
                 return self._complete_inspection(move, after)
             return self._end_move("Arrived", arrived=True)
-        moving = Result(True, "Moving", dict(position=step, target=move.target, arrived=False))
+        moving = Result(True, "Moving", dict(position=step, target=move.target, arrived=False,
+                                             goal=move.goal, status="moving"))
         if move.inspect_id is not None:
             return moving
-        if new_room and after["room"] != before["room"]:
-            return self.interrupt_move("Entered a room")
-        if after["agents"].keys() - before["agents"].keys():
-            return self.interrupt_move("Agent came into view")
-        if (self.memory[agent].locations.keys() - known_objects
-                or after["known_exits"].keys() - before["known_exits"].keys()):
-            return self.interrupt_move("Discovered a fixture")
+        # New rooms, fixtures and sightings are learned in place; only a genuine
+        # obstruction ends a targeted route, and then only after bounded replanning.
         obstacles = (set(after["tiles"]) - set(after["walkable"])) | set(after["agents"].values())
         if not obstacles.isdisjoint(move.steps):
-            return self.interrupt_move("Route obstructed")
+            if not self._replan(move, after):
+                return self._end_move("The route is obstructed.", arrived=False,
+                                      reason_code="route_obstructed")
         return moving
 
     def interrupt_move(self, reason):
         return self._end_move(reason, arrived=False)
 
-    def _end_move(self, reason, arrived, escape=None):
+    def _end_move(self, reason, arrived, escape=None, reason_code=None):
         move = self.movement
         self.movement = None
         data = dict(start=move.start, position=self.positions[move.agent], target=move.target, arrived=arrived,
-                    status="arrived" if arrived else "interrupted")
+                    status="arrived" if arrived else "interrupted", goal=move.goal,
+                    outcome="arrived" if arrived else (reason_code or "interrupted"))
         if not arrived:
-            data["reason"] = "route_interrupted"
+            data["reason"] = reason_code or "route_interrupted"
         if escape:
             data.update(status="escaped", **escape)
+        self._record_goal(move.agent, move.goal, data["outcome"], self.positions[move.agent])
         return self._finish(move.agent, Result(move.inspect_id is None, reason, data))
 
     def _finish(self, agent, result):

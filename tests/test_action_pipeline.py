@@ -47,23 +47,26 @@ def test_outgoing_questions_outlive_result_window_without_implying_receipt():
 
 def test_mock_frontier_discovery_reading_and_recovery():
     engine = Engine(active_agents=["jay"])
+    engine.positions["jay"] = (13, 14)
+    # One walk discovers the record; no incidental sighting may end the route.
+    moved = engine.act("jay", {"action": "move_to", "target": [15, 10]})
+    assert moved.ok and moved.observation["arrived"]
+    assert engine.recent_results["jay"][-1]["discovered"] == ["release_record"]
+    assert engine.tick == 1
+
     prompts = []
+    actions = iter([
+        dict(action="inspect", object_id="release_record"),
+        dict(action="move_to", target=[-1, -1]),
+        dict(action="explore", region_id=None),
+    ])
 
     def reply(request):
         view = json.loads(json.loads(request.content)["messages"][1]["content"])
         prompts.append(view)
-        if len(prompts) == 1:
-            action = dict(action="move_to", target=view["frontiers"][0])
-        elif len(prompts) == 2:
-            action = dict(action="move_to", target=view["approaches"]["release_record"])
-        elif len(prompts) == 3:
-            action = dict(action="inspect", object_id="release_record")
-        elif len(prompts) == 4:
-            action = dict(action="move_to", target=[-1, -1])
-        elif view["last_result"]["reason"] == "destination_unknown":
-            action = dict(action="move_to", target=view["approaches"]["eden_painting"])
-        else:
-            action = dict(action="wait")
+        action = next(actions)
+        if action["action"] == "explore":
+            action = dict(action="explore", region_id=view["regions"][0]["id"])
         return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {
             "content": json.dumps(action)}}]})
 
@@ -71,16 +74,16 @@ def test_mock_frontier_discovery_reading_and_recovery():
     provider = GroqProvider(settings, httpx.MockTransport(reply))
     engine.controllers.update(groq_controllers(settings, engine.profiles, provider))
     try:
-        results = [engine.scheduler.step_decision()[1] for _ in range(5)]
-        assert "release_record" not in prompts[0]["known_fixtures"]
-        assert prompts[1]["last_result"]["discovered"] == ["release_record"]
-        assert prompts[1]["last_result"]["new_tiles"] > 0
-        assert results[0].observation["reason"] == "route_interrupted"
-        assert prompts[3]["readings"]["release_record"] == "June 14, 1968"
-        assert not results[3].ok and results[4].ok
-        assert engine.controllers["jay"].stats.history[-1]["feedback_ticks"] == [1, 2, 3, 4]
-        assert [r["world_tick"] for r in engine.controllers["jay"].stats.history] == list(range(1, 6))
-        assert len(prompts) == engine.tick == 5
+        results = [engine.scheduler.step_decision()[1] for _ in range(3)]
+        assert prompts[0]["last_result"]["discovered"] == ["release_record"]
+        assert prompts[0]["last_result"]["new_tiles"] > 0
+        assert prompts[1]["readings"]["release_record"] == "June 14, 1968"
+        assert not results[1].ok and results[1].observation["reason"] == "destination_unknown"
+        assert results[2].ok and prompts[2]["last_result"]["reason"] == "destination_unknown"
+        assert prompts[2]["regions"] and results[2].observation["goal"]
+        assert engine.controllers["jay"].stats.history[-1]["feedback_ticks"] == [1, 2, 3]
+        assert [r["world_tick"] for r in engine.controllers["jay"].stats.history] == [2, 3, 4]
+        assert len(prompts) == 3 and engine.tick == 4
     finally:
         engine.scheduler.close()
 

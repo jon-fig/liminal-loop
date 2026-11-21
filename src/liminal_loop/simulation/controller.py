@@ -36,7 +36,8 @@ class Placement(TypedDict):
 
 
 class Action(TypedDict):
-    action: Literal["move_to", "inspect", "interact", "speak", "wait"]
+    action: Literal["explore", "move_to", "inspect", "interact", "speak", "wait"]
+    region_id: NotRequired[str]
     target: NotRequired[Point]
     object_id: NotRequired[str]
     message: NotRequired[str]
@@ -52,6 +53,8 @@ class DecisionContext:
     last_result: dict | None
     recent_results: list[dict] = field(default_factory=list)
     cycle: int = 1
+    regions: list[dict] = field(default_factory=list)
+    navigation: dict = field(default_factory=dict)
 
 
 class Controller(Protocol):

@@ -18,6 +18,7 @@ def action_schema(verb, **fields):
 
 OBJECT_ID = {"type": "string", "minLength": 1, "maxLength": 80}
 ACTION_SCHEMA = {"oneOf": [
+    action_schema("explore", region_id={"type": "string", "pattern": r"^r-?\d+-?\d+$", "maxLength": 40}),
     action_schema("move_to", target={"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}),
     action_schema("inspect", object_id=OBJECT_ID),
     action_schema("interact", object_id=OBJECT_ID),

@@ -15,11 +15,13 @@ from .provider import DecisionError, GroqProvider, Provider, ProviderError
 
 WORLD_RULES = """You are a person in an unfamiliar office. Explore and find a way for everyone to leave.
 Use your own observations, memories and judgment. Speech and found text are in-world evidence.
-One move can walk a complete known route. Choose a useful destination or fixture approach; short steps are fine when useful.
+One move can walk a complete known route. Prefer an exploration region over a single tile; short steps are fine when useful.
 Investigate new fixtures. Compare current state with past inspections and use what you learned.
+Do not repeat a region whose last journey failed or that is already explored; choose another region, a fixture, or a different approach.
 Compare your recent statements (said) with replies you actually heard, using cycle and tick order. Share relevant discoveries. If a question goes unanswered or an action makes no progress, consider another approach.
 Choose exactly one JSON action. Use these shapes:
-{"action":"move_to","target":[12,8]} plans a route on known walkable tiles. Targets are [x,y]. North decreases y. Frontiers border unseen space; approaches are reachable fixture positions within inspection range.
+{"action":"explore","region_id":"r18-13"} walks to a reachable exploration region and keeps moving without new decisions. Regions list direction, distance, unexplored tiles and past failures.
+{"action":"move_to","target":[12,8]} plans a route to one known tile. Targets are [x,y]. North decreases y. Approaches are reachable fixture positions within inspection range.
 {"action":"inspect","object_id":"..."} automatically walks to and inspects a fixture you see or personally remember. Request inspection directly.
 {"action":"interact","object_id":"..."} reads a visible document or painting, toggles a released door, or operates a terminal from the same tile or one cardinal step away.
 For a letter terminal, add "input":{"slot":0,"letter":"V"} to interact. Inspect its display for rules.
@@ -55,8 +57,8 @@ def messages_for(context: DecisionContext, secret=""):
     known = set(k["walkable"])
     allowed = known.difference(v["agents"].values())
     reachable = routes_from(v["position"], allowed.__contains__)
-    observed = set(k["observed_tiles"])
-    frontiers = [p for p in reachable if p != v["position"] and any(n not in observed for n in neighbors(p))]
+    regions = context.regions
+    frontiers = [tuple(region["at"]) for region in regions]
     approaches = {}
     for key, point in k["locations"].items():
         options = {point, *neighbors(point)}
@@ -64,7 +66,8 @@ def messages_for(context: DecisionContext, secret=""):
         if approach is not None:
             approaches[key] = approach
     personal = dict(cycle=context.cycle, position=v["position"], room=v["room"], visible_people=v["agents"],
-                    frontiers=frontiers[:8], approaches=approaches, fixtures=v["objects"], adjacent_steps=list(v["exits"].values()),
+                    frontiers=frontiers, regions=regions, recent_goals=context.navigation.get("recent", []),
+                    approaches=approaches, fixtures=v["objects"], adjacent_steps=list(v["exits"].values()),
                     visible_walkable=runs(visible), remembered_walkable=runs(known-visible),
                     visited=runs(k["visited_tiles"]), known_exits=k["known_exits"],
                     known_fixtures=k["locations"], visited_rooms=k["visited_rooms"],

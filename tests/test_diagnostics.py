@@ -94,8 +94,9 @@ def test_strict_contract_and_model_controls(tmp_path):
         assert fmt["type"] == "json_schema" and fmt["json_schema"]["strict"]
         branches = fmt["json_schema"]["schema"]["properties"]["proposal"]["anyOf"]
         tags = [tag for branch in branches for tag in branch["properties"]["action"]["enum"]]
-        assert sorted(tags) == ["inspect", "interact", "move_to", "speak", "wait"]
-        for action in [dict(action="wait"), dict(action="move_to", target=[3, 4]),
+        assert sorted(tags) == ["explore", "inspect", "interact", "move_to", "speak", "wait"]
+        for action in [dict(action="wait"), dict(action="explore", region_id="r18-13"),
+                       dict(action="move_to", target=[3, 4]),
                        dict(action="inspect", object_id="fixture"), dict(action="interact", object_id="door"),
                        dict(action="speak", message="Hello"), dict(action="interact", object_id="terminal",
                                                                   input=dict(slot=0, letter="V"))]:

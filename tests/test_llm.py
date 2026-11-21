@@ -85,6 +85,7 @@ class ConfigurationTests(unittest.TestCase):
 
     def test_only_five_strict_action_shapes_and_safe_diagnostics(self):
         for action in [WAIT, {"action": "speak", "message": "Here"}, {"action": "move_to", "target": [4, 8]},
+                       {"action": "explore", "region_id": "r18-13"},
                        {"action": "inspect", "object_id": "page"}, {"action": "interact", "object_id": "door"},
                        {"action": "interact", "object_id": "console", "input": {"slot": 13, "letter": "V"}}]:
             self.assertEqual(parse_action(json.dumps(action), TEST_KEY), action)
