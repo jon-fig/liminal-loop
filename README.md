@@ -42,9 +42,10 @@ The CLI reads `.env` in its working directory with python-dotenv. Exported envir
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `CONTROLLER_MODE` | `deterministic` | Select `llm` for the participants |
-| `LLM_PROVIDER` | `groq` | Chat Completions provider |
-| `GROQ_API_KEY` | empty | Required in LLM mode |
-| `LLM_MODEL` | `openai/gpt-oss-120b` | Exact requested model ID |
+| `LLM_PROVIDER` | `groq` | Select `groq` or `nvidia` |
+| `GROQ_API_KEY` | empty | Required when `LLM_PROVIDER=groq` |
+| `NVIDIA_API_KEY` | empty | Required when `LLM_PROVIDER=nvidia` |
+| `LLM_MODEL` | provider default | Exact model ID: `openai/gpt-oss-120b` on Groq, `meta/llama-3.3-70b-instruct` on NVIDIA NIM |
 | `LLM_BASE_URL` | `https://api.groq.com/openai/v1` | HTTPS API base |
 | `LLM_REASONING_EFFORT` | `low` on Groq GPT-OSS | low, medium, high, or default to omit the parameter |
 | `LLM_RESPONSE_FORMAT` | `json_schema` on Groq GPT-OSS | Strict action envelope or explicit json_object mode |
@@ -56,6 +57,10 @@ The CLI reads `.env` in its working directory with python-dotenv. Exported envir
 | `LLM_TRACE_PATH` | empty | Optional JSONL file for one credential-free trace line per decision |
 
 Groq supports strict structured outputs on its GPT-OSS models. The client calls the OpenAI-compatible `/chat/completions` endpoint with tool use disabled and validates the returned JSON locally. Account access and rate limits vary. Authentication and unavailable-model errors pause the experiment on the same agent. [Groq model card](https://console.groq.com/docs/model/openai/gpt-oss-120b) · [API reference](https://console.groq.com/docs/api-reference) · [Account rate limits](https://console.groq.com/docs/rate-limits)
+
+### NVIDIA NIM
+
+Set `LLM_PROVIDER=nvidia` and fill `NVIDIA_API_KEY` from [build.nvidia.com](https://build.nvidia.com). `LLM_MODEL` accepts any NIM catalog id; `meta/llama-3.3-70b-instruct` is the default, and `meta/llama-3.1-8b-instruct` is a small alternative. The client posts to `https://integrate.api.nvidia.com/v1/chat/completions` with only `model`, `messages`, `temperature` and `max_tokens`, so Groq-only controls stay off. NIM therefore runs in `json_object` mode with local schema validation and the single corrective retry; choosing `LLM_RESPONSE_FORMAT=json_schema` or a reasoning effort fails at configuration rather than sending an unsupported parameter. NIM may not return rate-limit headers, so a 429 falls back to the configured backoff. Missing keys, rejected credentials and unknown models pause the experiment with NVIDIA NIM named in the message.
 
 ## Participants
 

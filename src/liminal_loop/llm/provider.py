@@ -103,13 +103,20 @@ class GroqProvider:
 
     async def complete(self, messages):
         s = self.settings
-        name = "Groq"
-        payload = dict(model=s.model, temperature=s.temperature, max_completion_tokens=s.max_output_tokens,
-                       response_format={"type": "json_object"}, tool_choice="none", messages=messages)
-        if s.response_format == "json_schema":
-            payload["response_format"] = STRICT_FORMAT
-        if s.reasoning_effort != "default":
-            payload["reasoning_effort"] = s.reasoning_effort
+        name = "NVIDIA NIM" if s.provider == "nvidia" else "Groq"
+        if s.provider == "nvidia":
+            # NIM documents the OpenAI chat shape but not Groq's reasoning controls
+            # or strict-schema subset. Local validation and one repair retry hold
+            # the action contract instead of assuming those parameters exist.
+            payload = dict(model=s.model, temperature=s.temperature, max_tokens=s.max_output_tokens,
+                           messages=messages)
+        else:
+            payload = dict(model=s.model, temperature=s.temperature, max_completion_tokens=s.max_output_tokens,
+                           response_format={"type": "json_object"}, tool_choice="none", messages=messages)
+            if s.response_format == "json_schema":
+                payload["response_format"] = STRICT_FORMAT
+            if s.reasoning_effort != "default":
+                payload["reasoning_effort"] = s.reasoning_effort
         try:
             async with httpx.AsyncClient(transport=self.transport, timeout=s.timeout) as client:
                 response = await client.post(s.base_url + "/chat/completions", json=payload,
@@ -132,10 +139,10 @@ class GroqProvider:
             limits = {}
             for metric in ("requests", "tokens"):
                 for measure in ("limit", "remaining"):
-                    name = f"x-ratelimit-{measure}-{metric}"
-                    value = response.headers.get(name, "")
+                    header = f"x-ratelimit-{measure}-{metric}"
+                    value = response.headers.get(header, "")
                     if value.isascii() and value.isdecimal() and len(value) <= 16:
-                        limits[name] = int(value)
+                        limits[header] = int(value)
             message = error.get("message") if isinstance(error, dict) else None
             window = rate_limit_window(message)
             limit, used = rate_limit_usage(message) if window else (None, None)
