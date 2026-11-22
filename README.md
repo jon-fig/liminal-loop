@@ -89,12 +89,12 @@ The fourteenth correct placement releases both locks. The doors are still closed
 
 With the default roster the viewer opens paused with Jay selected. Press **V** to see her sight radius, then **N** to run her first decision. Press **N** again for Mark's decision. Open **Perception** to compare what each can see. Walk Jay up to the garden painting and press **E**. Switch to Mark's **Knowledge** tab to compare his readings with Jay's.
 
-Press **T** anywhere to open the remote Overseer keyboard. Select a numbered slot with the arrows or a click, then type or click a letter to submit it. The keyboard advances after a correct placement. For a reset test, submit **V** once to each of slots **0–5**. The new cycle starts immediately. Remote attempts are credited to the Overseer and spend zero agent decisions. Use the **Puzzle** tab to review attempts across the reset.
+Press **W/A/S/D** to walk the distinct Overseer marker around the office while the simulation continues. Press **C** and type to speak to agents within hearing range; the message uses the ordinary hearing, conversation, and activity systems. Press **Space** only when you want to pause or resume. Press **T** anywhere to open the remote Overseer keyboard. Select a numbered slot with the arrows or a click, then type or click a letter to submit it. The keyboard advances after a correct placement. For a reset test, submit **V** once to each of slots **0–5**. The new cycle starts immediately. Remote attempts are credited to the Overseer and spend zero agent decisions. Use the **Puzzle** tab to review attempts across the reset. **F5** saves and **F9** restores `snapshots/dev-checkpoint.json`; these actions require a decision boundary with no movement or pending provider request.
 
 <details>
 <summary>Overseer solution and ending walkthrough</summary>
 
-From a blank display at slot 0, type **INAGADDADAVIDA**. Close the keyboard with **T**. Select Jay with **1**, walk her to (30, 4), press **F** to open the left door and walk north twice. Select Mark with **2** and repeat at (35, 4) for the right door. Select Stan with **3** and walk him through either open doorway. After the fade, **I** reviews the office, **Enter** starts a fresh experiment and **Esc** quits.
+From a blank display at slot 0, type **INAGADDADAVIDA**. Close the keyboard with **T**. Select Jay with **1**, right-click her destination at (30, 4), press **F** to open the left door, then right-click (30, 2). Select Mark with **2** and repeat at (35, 4) for the right door. Select Stan with **3** and right-click either open doorway. After the fade, **I** reviews the office, **Enter** starts a fresh experiment and **Esc** quits.
 
 </details>
 
@@ -107,23 +107,27 @@ From a blank display at slot 0, type **INAGADDADAVIDA**. Close the keyboard with
 | Wheel over the inspector / PgUp, PgDn | Scroll the current tab |
 | Space | Run or pause. Pausing cancels pending provider work. Resume retries the same agent. |
 | N | Finish one decision, including an in-flight move or request, then pause |
-| W A S D / right-click a map tile | Walk one tile / request a destination for the selected agent |
+| W A S D / right-click a map tile | Move the Overseer / request a destination for the selected agent |
+| C | Type a message to agents in hearing range; Enter sends, Esc cancels |
+| F5 / F9 | Save / load the development checkpoint at `snapshots/dev-checkpoint.json` |
 | Q / E / F | Cycle nearby fixtures / inspect / interact. F at the terminal opens the Overseer keyboard. |
 | T | Open or close the remote terminal. Left/right or click selects a slot. A, D, G, I, N, V or a letter button submits. Esc also closes it. |
 | V / F3 | Toggle selected agent's visibility / collision outlines |
 | Arrow keys / wheel over map or +, − / Home | Pan / zoom / fit the floor plan |
 | U / R | Overseer lock-release shortcut for door testing / reset the current office cycle with memories retained |
 | I / Enter or R / Esc on completion | Inspect the frozen office / restart from cycle 1 with fresh memories and counters / quit |
-| H / Esc | Show controls / quit |
+| H / Esc | Show controls / cancel speech entry or quit |
 
-The inspector uses up to 40% of the window. **Identity**, **Perception**, **Knowledge**, **Memory**, and **Activity** follow the selection. **Perception** includes the structured observation. **Activity** shows recent world events, controller, execution state, destination and last action result. **Office** contains the conversation transcript with actual listeners, doors, documents and floor log. **Puzzle** shows the shared display, faults, placement authors, attempts, cycle records and escapes. **LLM** shows the selected agent's controller, provider, model, request state, last model action, recent errors and usage. The panel scrolls at 640 × 480. Opening an inspector tab never teaches an agent its contents.
+The inspector uses up to 40% of the window. **Identity**, **Perception**, **Knowledge**, **Memory**, and **Activity** follow the selection. **Perception** summarizes the room, visible people and fixtures. **Knowledge** shows discoveries and retained evidence. Tile counts and route outcomes remain in developer navigation diagnostics under **Activity**; they are not sent in provider prompts. **Office** contains the conversation transcript with actual listeners, doors, documents and floor log. **Puzzle** shows the shared display, faults, placement authors, attempts, cycle records and escapes. **LLM** shows the selected agent's controller, provider, model, request state, last model action, recent errors and usage. The panel scrolls at 640 × 480. Opening an inspector tab never teaches an agent its contents.
 
 ## Simulation architecture
+
+Detailed implementation notes, information boundaries, and snapshot behavior are documented in [docs/architecture.md](docs/architecture.md).
 
 | Component | Responsibility |
 | --- | --- |
 | `world/map_loader.py` and `world/grid.py` | Load Tiled geometry and metadata, compute four-way shortest paths, and trace symmetric grid sightlines with corner occlusion |
-| `simulation/engine.py` | Own positions, collision, door and puzzle state, validate and execute actions, deliver events, and reset cycles |
+| `simulation/engine.py` | Own agent and Overseer positions, collision, doors and puzzle state; validate actions, deliver events, checkpoint state, and reset cycles |
 | `simulation/perception.py` | Project geometry and fixtures into one agent's structured observation and determine who can hear a speaker |
 | `simulation/memory.py` | Keep each agent's facts, navigation knowledge, and dated memories behind a replaceable storage interface |
 | `simulation/controller.py` | Define the identity, decision input, and action interfaces and implement the deterministic policy |
@@ -155,7 +159,7 @@ agent, result = world.scheduler.step_decision()
 
 ### Sight, hearing, and memory
 
-Sight covers a circle around the agent. Walls, voids, tiles marked `blocks_sight`, and closed or locked doors stop rays. The near face of an obstruction is visible. Low desks block walking and allow sight over them. The **V** overlay highlights exactly the coordinates in the observation's `tiles` field. The renderer and engine retain navigational coordinates; LLM prompts contain named regions, visible peers, and interactive fixture identifiers. A document's text and clue become available on a successful adjacent inspection or interaction. A bounded world activity feed stores structured IDs, ticks, types, actors, targets, visibility and readable summaries. The Activity inspector shows recent events; agents receive only events involving them or witnessed in their surroundings. Speech content reaches agents through hearing and conversation memory.
+Sight covers a circle around each employee. Walls, voids, tiles marked `blocks_sight`, and closed or locked doors stop rays. The near face of an obstruction is visible. Low desks block walking and allow sight over them. The **V** overlay highlights exactly the coordinates in the observation's `tiles` field. The renderer and engine retain navigational coordinates; LLM prompts contain named regions, visible peers, compact fixture state and relevant activity. Tile maps, visit counters and route traces stay out of provider prompts. A document's text and clue become available on a successful adjacent inspection or interaction. A bounded world activity feed stores structured IDs, ticks, types, actors, targets, visibility and readable summaries. The Activity inspector shows recent events; agents receive only events involving them or witnessed in their surroundings. The player-controlled Overseer is visible, collides normally, and speaks only through the hearing system.
 
 Room names come from the agent's own position. Sighted thresholds and doors stay in `known_exits` with their coordinates. Canonical room names are available as movement targets from the start; visited status is learned on entry. Speech reaches listeners inside their circular hearing range along an unobstructed line. Sound can cross rooms through an open doorway or passage. The default radii are seven tiles for sight and five for hearing. Edit `vision_radius` or `hearing_radius` in `config/simulation.json` or override either value in an agent profile.
 
@@ -181,13 +185,17 @@ A listener receives the speaker and message. Reading the underlying document is 
 
 These are the only provider action verbs. Strict Groq responses wrap the action in `proposal`; investigation uses a required nullable `input` on that wire format. Local validation rejects coordinates, extra arguments, unsupported actions, empty speech and messages over 400 characters. Engine validation checks personal discovery, current accessibility and listener eligibility. Legacy coordinate and interaction commands remain for Overseer controls and internal regression tests, outside the provider schema. An occupied Hangman approach reports `target_busy` with the occupant's ID. Its temporary reservation is released on completion, interruption, or reset; merely standing near a fixture does not reserve it.
 
-Regions come directly from the Tiled Rooms layer: `starting_office`, `corridor`, `west_passage`, `east_passage`, and `exit_lobby`. The engine selects the reachable floor tile closest to the region's geometric center, breaking ties deterministically. Occupied or disconnected candidates are excluded. Already being in the requested region completes without movement. Routes use authoritative geometry and collision checks, with at most two obstacle replans per action. Occupants do not negotiate or yield automatically.
+Regions come directly from the Tiled Rooms layer: `starting_office`, `corridor`, `west_passage`, `east_passage`, and `exit_lobby`. The engine selects the reachable floor tile closest to the region's geometric center, breaking ties deterministically. Occupied or disconnected candidates are excluded. Already being in the requested region completes without movement. Routes use authoritative geometry and collision checks, with at most two obstacle replans per action. `move` with target `away` deterministically moves an employee out of its active fixture's approach area and releases its reservation when a safe route exists.
 
 Perception updates on every step, including region entry. Visible people and fixtures are learned without reading clue contents. New discoveries and speech do not interrupt travel. The next controller decision receives visited and currently reachable regions, known fixtures, inspections, retained readings, recent events, failed outcomes and the last result; no frontier lists, walkable cells, route traces or coordinates are sent.
 
 Investigation checks personal discovery before routing to an interaction position, then rechecks sight and range at arrival. Static readings already in memory complete without redundant travel. Terminal input keeps the original placement, fault, reset and unlock rules. Investigating a released exit door opens it and walks through its associated exit; locked doors only report their state. No clue is investigated automatically on region entry.
 
-Speech rejects self-targeting, inactive recipients and recipients outside hearing range or line of sight with distinct failure reasons. Nearby bystanders can hear it under the existing rules. Outgoing and heard messages retain their bounded memory windows, and successful exchanges enter each participant's conversation memory. Agent instructions encourage coordination after clues, progress or repeated failures without quotas. Terminal perception includes its public pattern and remaining mistakes plus only that agent's rejected guesses; after repeated misses it suggests reviewing clues or consulting a teammate. The hidden solution and another agent's private discoveries are not included.
+Speech rejects self-targeting, inactive recipients and recipients outside hearing range or line of sight with distinct failure reasons. Nearby bystanders can hear it under the existing rules. The Overseer can address nearby employees through the same hearing pipeline; speech grants no administrative knowledge. Outgoing and heard messages retain their bounded memory windows, and successful exchanges enter each participant's conversation memory. Agent instructions encourage coordination after clues, progress or repeated failures without quotas. Terminal perception includes its public pattern and remaining mistakes plus only that agent's rejected guesses; after repeated misses it suggests reviewing clues or consulting a teammate. Correct terminal letters are retained only after an employee can observe them. The hidden solution and another agent's private discoveries are not included.
+
+### Development snapshots
+
+F5 and F9 use a version 1 JSON snapshot at `snapshots/dev-checkpoint.json`. Snapshots preserve world/puzzle state, actor positions, agent memories and recent conversations, activity and cycle records, plus scheduler order and elapsed pacing. Save and load require no route and no provider request in flight. Loading validates the whole file before replacing state. A pending provider task is cancelled and loading is refused until the scheduler polls the cancellation; its old response is never dispatched. Provider credentials and live request objects are not serialized. To prepare a near-complete Hangman checkpoint quickly, enter the first thirteen known letters with the Overseer keyboard, press F5, then use F9 to restore before trying the final slot.
 
 `Result` retains `ok`, `message`, and `observation`. High-level outcomes include `action`, named `target`, `status`, and compact arrival observations; failures include a reason. Movement reports `running` until `completed`, `failed`, or `cancelled`. The scheduler requests one decision per action and advances travel locally. Manual takeover and resets can cancel work. Memory persists through the existing in-process `MemoryStore`; active routes do not survive resets.
 
