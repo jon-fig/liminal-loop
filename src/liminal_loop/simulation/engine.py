@@ -1,5 +1,6 @@
 """Authoritative simulation. Only the scheduler calls controllers."""
 import json
+import os
 import time
 from collections import deque
 from copy import deepcopy
@@ -125,6 +126,120 @@ class Engine:
                     cycle=self.cycle, tick=self.tick, complete=self.complete, escaped=deepcopy(self.escaped),
                     placements=dict(self.placement_totals), llm=usage, agents=diagnostics)
 
+    def save_snapshot(self, path):
+        """Write a JSON checkpoint at a stable world decision boundary."""
+        if self.scheduler.pending is not None or self.movement is not None:
+            raise ValueError("Snapshots require no pending provider request or movement.")
+        def pack(value):
+            if isinstance(value, deque): return {"$deque": [pack(v) for v in value], "maxlen": value.maxlen}
+            if isinstance(value, set): return {"$set": [pack(v) for v in sorted(value)]}
+            if isinstance(value, tuple): return {"$tuple": [pack(v) for v in value]}
+            if isinstance(value, dict): return {"$mapping": [[pack(k), pack(v)] for k, v in value.items()]}
+            if hasattr(value, "__dataclass_fields__"): return {"$dataclass": type(value).__name__, "value": pack(asdict(value))}
+            if isinstance(value, list): return [pack(v) for v in value]
+            return value
+        payload = dict(version=1, agents=list(self.profiles), state=pack({
+            "cycle": self.cycle, "tick": self.tick, "positions": self.positions, "overseer_position": self.overseer_position,
+            "elapsed": max(0.0, time.monotonic() - self.started_at), "finished": self.finished_at is not None,
+            "doors": {k: v.value for k, v in self.doors.items()}, "puzzle": {"signals": self.puzzle.signals,
+                "correct": self.puzzle.correct, "wrong": self.puzzle.wrong}, "placed_by": self.placed_by,
+            "escaped": self.escaped, "departure_views": self.departure_views, "memory": self.memory,
+            "recent": self.recent, "recent_results": self.recent_results, "activity": self.activity,
+            "reservations": self.reservations, "goals": self.goals, "events": self.events,
+            "world_activity": self.world_activity, "activity_id": self._activity_id,
+            "conversation": self.conversation, "attempts": self.attempts, "cycle_history": self.cycle_history,
+            "placement_totals": self.placement_totals, "scheduler": {"index": self.scheduler.index,
+                "elapsed": self.scheduler.elapsed},
+        }) )
+        destination = Path(path)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        tmp = destination.with_suffix(destination.suffix + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, destination)
+
+    def load_snapshot(self, path):
+        """Validate a checkpoint fully before replacing live simulation state."""
+        if self.movement is not None:
+            raise ValueError("Snapshots can only be loaded at a decision boundary with no active movement.")
+        def unpack(value):
+            if isinstance(value, list): return [unpack(v) for v in value]
+            if not isinstance(value, dict): return value
+            if "$tuple" in value: return tuple(unpack(v) for v in value["$tuple"])
+            if "$set" in value: return set(unpack(v) for v in value["$set"])
+            if "$deque" in value: return deque((unpack(v) for v in value["$deque"]), maxlen=value["maxlen"])
+            if "$mapping" in value: return {unpack(k): unpack(v) for k, v in value["$mapping"]}
+            if "$dataclass" in value:
+                cls = {"AgentMemory": AgentMemory, "Activity": Activity}.get(value["$dataclass"])
+                if cls is None: raise ValueError("Snapshot contains an unsupported record type.")
+                data = unpack(value["value"])
+                if cls is AgentMemory:
+                    data["said"] = deque(data["said"], maxlen=4); data["heard"] = deque(data["heard"], maxlen=8)
+                if cls is Activity and data.get("destination") is not None: data["destination"] = tuple(data["destination"])
+                return cls(**data)
+            raise ValueError("Snapshot contains an unsupported value.")
+        try:
+            payload = json.loads(Path(path).read_text(encoding="utf-8"))
+            if set(payload) != {"version", "agents", "state"} or payload["version"] != 1 or payload["agents"] != list(self.profiles):
+                raise ValueError("Snapshot version or agent roster does not match.")
+            state = unpack(payload["state"])
+            required = {"cycle", "tick", "positions", "overseer_position", "elapsed", "finished", "doors", "puzzle", "placed_by", "escaped",
+                        "departure_views", "memory", "recent", "recent_results", "activity", "reservations", "goals",
+                        "events", "world_activity", "activity_id", "conversation", "attempts", "cycle_history",
+                        "placement_totals", "scheduler"}
+            if set(state) != required or type(state["cycle"]) is not int or state["cycle"] < 1 or type(state["tick"]) is not int or state["tick"] < 0:
+                raise ValueError("Snapshot state is malformed.")
+            if set(state["positions"]) != set(self.profiles) or set(state["memory"]) != set(self.profiles):
+                raise ValueError("Snapshot agent state does not match.")
+            if any(len(pos) != 2 or any(type(v) is not int for v in pos)
+                   for pos in [*state["positions"].values(), state["overseer_position"]]):
+                raise ValueError("Snapshot contains an invalid position.")
+            if any(not self.map.floor(tuple(pos)) for pos in state["positions"].values()) or not self.map.floor(tuple(state["overseer_position"])):
+                raise ValueError("Snapshot contains an invalid position.")
+            active_positions = [tuple(pos) for agent, pos in state["positions"].items() if agent not in state["escaped"]]
+            if len(active_positions) != len(set(active_positions)) or tuple(state["overseer_position"]) in active_positions:
+                raise ValueError("Snapshot contains overlapping actors.")
+            if set(state["doors"]) != set(self.doors) or set(state["puzzle"]) != {"signals", "correct", "wrong"}:
+                raise ValueError("Snapshot puzzle or door state is malformed.")
+            if any(v not in {s.value for s in Door} for v in state["doors"].values()):
+                raise ValueError("Snapshot contains an invalid door state.")
+            if (not isinstance(state["puzzle"]["correct"], dict) or not isinstance(state["puzzle"]["wrong"], set)
+                    or not isinstance(state["puzzle"]["signals"], set)):
+                raise ValueError("Snapshot terminal state is invalid.")
+            if any(type(slot) is not int or not 0 <= slot < 14 or letter not in "ADGINV" for slot, letter in state["puzzle"]["correct"].items()):
+                raise ValueError("Snapshot terminal state is invalid.")
+            if any(not isinstance(pair, tuple) or len(pair) != 2 or type(pair[0]) is not int
+                   or not 0 <= pair[0] < 14 or pair[1] not in "ADGINV" for pair in state["puzzle"]["wrong"]):
+                raise ValueError("Snapshot terminal state is invalid.")
+            if not isinstance(state["scheduler"], dict) or type(state["scheduler"].get("index")) is not int or not isinstance(state["scheduler"].get("elapsed"), (int, float)):
+                raise ValueError("Snapshot scheduler state is invalid.")
+            if not isinstance(state["elapsed"], (int, float)) or state["elapsed"] < 0 or type(state["finished"]) is not bool:
+                raise ValueError("Snapshot experiment clock is invalid.")
+            if any(not isinstance(v, AgentMemory) for v in state["memory"].values()):
+                raise ValueError("Snapshot memory state is invalid.")
+        except (OSError, json.JSONDecodeError, KeyError, TypeError, AttributeError, IndexError) as exc:
+            raise ValueError("Snapshot file is missing, corrupt, or malformed.") from exc
+        self.scheduler.pause()
+        if self.scheduler.pending is not None:
+            # Cancellation is asynchronous; refuse restoration until the scheduler
+            # has polled the cancelled task so its response cannot be dispatched.
+            self.scheduler.cancel_request()
+            raise ValueError("Pending provider request cancelled; retry loading at the next decision boundary.")
+        self.cycle, self.tick = state.pop("cycle"), state.pop("tick")
+        self.positions, self.overseer_position = state.pop("positions"), tuple(state.pop("overseer_position"))
+        self.doors = {k: Door(v) for k, v in state.pop("doors").items()}
+        puzzle = state.pop("puzzle")
+        self.puzzle = self.puzzle_type(self.config["puzzle"])
+        self.puzzle.signals, self.puzzle.correct, self.puzzle.wrong = puzzle["signals"], puzzle["correct"], puzzle["wrong"]
+        for key, value in state.items():
+            if key in {"scheduler", "elapsed", "finished"}: continue
+            setattr(self, {"activity_id": "_activity_id"}.get(key, key), value)
+        self.scheduler.restart()
+        self.scheduler.index = state["scheduler"]["index"] % len(self.scheduler.order)
+        self.scheduler.elapsed = float(state["scheduler"]["elapsed"])
+        self.movement = None
+        self.started_at = time.monotonic() - float(state["elapsed"])
+        self.finished_at = time.monotonic() if state["finished"] else None
+
     @property
     def notes(self):
         return {a: memory.documents for a, memory in self.memory.items()}
@@ -134,9 +249,10 @@ class Engine:
 
     def activity_event(self, kind, actor=None, target=None, summary=None):
         """Append a bounded, deterministic world activity record."""
+        actor_pos = self.positions.get(actor, self.overseer_position if actor == "overseer" else None)
         self._activity_id += 1
         observers = [agent for agent in self.profiles if agent in self.positions and agent not in self.escaped
-                     and actor in self.positions and self.positions[actor] in self.visible(agent)]
+                     and actor_pos is not None and actor_pos in self.visible(agent)]
         self.world_activity.append(dict(id=f"event_{self._activity_id}", tick=self.tick,
                                         type=kind, actor=actor, target=target,
                                         visibility="observable", observers=observers,
@@ -173,6 +289,10 @@ class Engine:
             return
         self.cycle += 1
         self.positions = {a: self.map.fixtures[a].pos for a in self.profiles}
+        self.overseer_position = next(p for p in sorted(self.map.rooms) if self.map.floor(p)
+                                      and p not in self.positions.values()
+                                      and all(self.map.floor(q) for q in ((p[0], p[1]-1), (p[0]+1, p[1]),
+                                                                          (p[0], p[1]+1), (p[0]-1, p[1]))))
         self.doors = {k: Door(self.objects[k]["initial_state"]) for k in self.door_at.values()}
         self.puzzle = self.puzzle_type(self.config["puzzle"])
         self.placed_by = {}
@@ -208,7 +328,8 @@ class Engine:
         return self.map.floor(p) and not self.blocked_door(p) and not self.occupied(p)
 
     def occupied(self, p):
-        return any(pos == p and agent not in self.escaped for agent, pos in self.positions.items())
+        return p == getattr(self, "overseer_position", None) or any(
+            pos == p and agent not in self.escaped for agent, pos in self.positions.items())
 
     def opaque(self, p):
         return self.map.opaque(p) or self.blocked_door(p)
@@ -248,8 +369,8 @@ class Engine:
         if agent not in self.escaped:
             self._learn(agent, view)
         view["recent_events"] = deepcopy(list(self.recent[agent]))
-        view["nearby_agents"] = [dict(id=other, name=self.profiles[other]["name"],
-                                      activity=self._agent_activity(other),
+        view["nearby_agents"] = [dict(id=other, name=(self.profiles[other]["name"] if other in self.profiles else "Overseer"),
+                                      activity=(self._agent_activity(other) if other in self.profiles else "observing"),
                                       location=self.map.rooms.get(pos))
                                   for other, pos in view["agents"].items()]
         view["activity_summary"] = self.activity_summary(agent)
@@ -378,6 +499,33 @@ class Engine:
         return result
 
     def _start_region(self, agent, target, view):
+        if target == "away":
+            fixture = next((key for key, holder in self.reservations.items() if holder == agent), None)
+            if fixture is None:
+                fixture = next((key for key, item in self.map.fixtures.items() if item.kind == "terminal"
+                                and view["position"] in {item.pos, *neighbors(item.pos)}), None)
+            if fixture is None:
+                return self._finish(agent, Result(False, "You are not occupying a fixture interaction area.",
+                                                  dict(reason="no_interaction_to_yield")))
+            approach = {self.map.fixtures[fixture].pos, *neighbors(self.map.fixtures[fixture].pos)}
+            reachable = routes_from(view["position"], lambda p: p not in self.exit_at and self.passable(p))
+            safe = [p for p in reachable if p not in approach and not any(
+                p in ({self.map.fixtures[key].pos, *neighbors(self.map.fixtures[key].pos)})
+                for key in self.reservations if key != fixture)]
+            if not safe:
+                self.reservations.pop(fixture, None)
+                self.activity_event("interaction_interrupted", agent, fixture,
+                                    f"{self.profiles[agent]['name']} yielded {self.objects[fixture]['name']} access.")
+                return self._finish(agent, Result(False, "No safe nearby place is reachable to yield the fixture.",
+                                                  dict(reason="yield_unreachable", fixture=fixture)))
+            target_pos = min(safe, key=lambda p: (len(reachable[p]), p))
+            self.reservations.pop(fixture, None)
+            self.activity_event("interaction_interrupted", agent, fixture,
+                                f"{self.profiles[agent]['name']} yielded {self.objects[fixture]['name']} access.")
+            self.movement = Movement(agent, target_pos, deque(path_to(reachable, target_pos)), view["position"], goal="away")
+            self.activity[agent].state = "Moving"
+            self.activity[agent].destination = target_pos
+            return self.continue_move(view)
         if target in self.profiles:
             return self._start_agent(agent, target, view)
         cells = {p for p, name in self.map.rooms.items() if name == target and self.map.floor(p)}
@@ -736,6 +884,13 @@ class Engine:
             if outcome == "correct":
                 self.placed_by[slot] = actor
         self.attempts.append(attempt)
+        if outcome in {"correct", "incorrect"}:
+            snapshot = self.puzzle.public()
+            for observer in self.profiles.keys() - self.escaped.keys():
+                if self.map.fixtures[self.puzzle.config["id"]].pos in self.visible(observer):
+                    self._event(observer, kind="terminal_change",
+                                message=f"Terminal changed: {snapshot['pattern']} · {snapshot['mistakes_remaining']} mistakes remain.")
+            self._sense_all()
         return Result(outcome == "correct", message, feedback)
 
     def overseer_place(self, slot, letter):
@@ -746,10 +901,48 @@ class Engine:
         if self.movement:
             self.interrupt_move("Overseer took control")
         result = self._place("overseer", dict(slot=slot, letter=letter))
+        if result.observation.get("outcome") == "correct":
+            terminal = self.map.fixtures[self.puzzle.config["id"]].pos
+            for agent in self.profiles.keys() - self.escaped.keys():
+                if terminal in self.visible(agent):
+                    self.memory[agent].remember_placement(slot, letter, True, self.tick, self.cycle)
+                    self.memory[agent].inspected_slots[slot] = letter
+                    self.store.save(agent, self.memory[agent])
         action = dict(action="interact", object_id=self.puzzle.config["id"])
         self.log("overseer", result.message)
         self._puzzle_effect("overseer", action, result)
         return result
+
+    def move_overseer(self, dx, dy):
+        target = (self.overseer_position[0] + dx, self.overseer_position[1] + dy)
+        if not self.map.floor(target) or self.blocked_door(target) or self.occupied(target):
+            return False
+        self.overseer_position = target
+        self._sense_all()
+        return True
+
+    def overseer_speak(self, message, target=None):
+        """Speak through normal hearing; this never exposes administrative state."""
+        if not isinstance(message, str) or not message.strip() or len(message) > 400:
+            return Result(False, "Enter a message of 1–400 characters.")
+        listeners = [a for a in self.profiles if a not in self.escaped
+                     and perception.in_radius(self.positions[a], self.overseer_position,
+                                              self.profiles[a].get("hearing_radius", self.config["hearing_radius"]))
+                     and line_of_sight(self.positions[a], self.overseer_position, self.opaque)]
+        if target is not None:
+            if target not in listeners:
+                return Result(False, "That agent cannot hear the Overseer.")
+            listeners = [target]
+        self.tick += 1
+        event = dict(kind="speech", speaker="overseer", message=message.strip(), tick=self.tick, cycle=self.cycle)
+        self.conversation.append(dict(**event, listeners=listeners))
+        self.activity_event("speech", "overseer", ",".join(listeners) or None,
+                            f"Overseer spoke to {', '.join(self.profiles[a]['name'] for a in listeners) or 'no one'}.")
+        for agent in listeners:
+            self.recent[agent].append(event.copy())
+            self.memory[agent].hear(event)
+            self.store.save(agent, self.memory[agent])
+        return Result(True, "Message delivered." if listeners else "No agents heard the message.", dict(message=message.strip(), listeners=listeners))
 
     def _apply(self, agent, action, view):
         if action.get("action") == "investigate":

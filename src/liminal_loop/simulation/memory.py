@@ -41,6 +41,16 @@ class AgentMemory:
         self.visited_tiles.add(view["position"])
         self.locations.update(seen)
         self.known_exits.update(view["known_exits"])
+        for obj in view["objects"]:
+            if obj.get("terminal"):
+                for slot, letter in obj["terminal"].get("correct", {}).items():
+                    try:
+                        slot = int(slot)
+                    except (TypeError, ValueError):
+                        continue
+                    if slot not in self.inspected_slots:
+                        self.inspected_slots[slot] = letter
+                        self.remember_placement(slot, letter, True, tick, cycle)
         if room and room not in self.visited_rooms:
             self.visited_rooms.append(room)
             self.entries.append(dict(kind="entered_room", room=room, tick=tick, cycle=cycle))

@@ -59,6 +59,8 @@ def observe(world, agent) -> Observation:
     tiles = visible_tiles(world, agent)
     walkable = {p for p in tiles if world.map.floor(p) and not world.blocked_door(p)}
     agents = {k: p for k, p in world.positions.items() if k != agent and k not in world.escaped and p in tiles}
+    if getattr(world, "overseer_position", None) in tiles:
+        agents["overseer"] = world.overseer_position
     known_exits = dict(world.memory[agent].known_exits)
     objects = []
     for f in world.map.fixtures.values():

@@ -15,6 +15,7 @@ from .provider import DecisionError, GroqProvider, Provider, ProviderError
 WORLD_RULES = """You are a person in an unfamiliar office. Use your own evidence and judgment.
 Choose exactly one action:
 {"action":"move","target":"corridor"} travels to a named region. The engine chooses the route.
+Use target "away" to yield a fixture you are currently using; the engine finds a safe place.
 {"action":"investigate","target":"eden_painting"} approaches and inspects a known fixture.
 Investigating a released exit door opens it and walks through; locked doors report their state.
 For the terminal, investigate may include "input":{"slot":0,"letter":"V"} to submit a letter.
@@ -69,7 +70,8 @@ def messages_for(context: DecisionContext, secret=""):
     def compact(value):
         if isinstance(value, dict):
             return {key: compact(val) for key, val in value.items()
-                    if key not in {"position", "start", "destination", "pos", "new_tiles"}
+                    if key not in {"position", "start", "destination", "pos", "new_tiles",
+                                   "tiles", "walkable", "visited_tiles", "observed_tiles", "navigation"}
                     and not (key == "target" and isinstance(val, (list, tuple)))}
         if isinstance(value, (list, tuple)):
             return [compact(item) for item in value]

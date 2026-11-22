@@ -37,6 +37,8 @@ class Viewer:
         self.terminal = None
         self.fade_start = None
         self.review_complete = False
+        self.speech_text = None
+        self.snapshot_path = "snapshots/dev-checkpoint.json"
         self.fit()
 
     @lru_cache(maxsize=64)
@@ -105,6 +107,15 @@ class Viewer:
 
     def key(self, k):
         e = self.e
+        if self.speech_text is not None:
+            if k == pg.K_ESCAPE:
+                self.speech_text = None
+            elif k == pg.K_BACKSPACE:
+                self.speech_text = self.speech_text[:-1]
+            elif k == pg.K_RETURN:
+                self.message = e.overseer_speak(self.speech_text).message
+                self.speech_text = None
+            return
         if e.complete:
             if k in (pg.K_RETURN, pg.K_r):
                 e.restart_experiment()
@@ -136,8 +147,7 @@ class Viewer:
                 self.message = f"{candidate.title()} is inactive."
         elif k in (pg.K_w, pg.K_s, pg.K_a, pg.K_d):
             dx, dy = {pg.K_w:(0,-1), pg.K_s:(0,1), pg.K_a:(-1,0), pg.K_d:(1,0)}[k]
-            x, y = e.positions[self.agent]
-            self.manual(dict(action="move_to", target=(x+dx, y+dy)))
+            if not e.move_overseer(dx, dy): self.message = "The Overseer cannot move there."
         elif k in (pg.K_e, pg.K_f, pg.K_q):
             near = self.nearby()
             if k == pg.K_q:
@@ -156,6 +166,15 @@ class Viewer:
                 self.message = "No object within reach."
         elif k == pg.K_t:
             self.open_terminal()
+        elif k == pg.K_c:
+            self.speech_text = ""
+            self.message = "Type a message for agents within hearing range."
+        elif k == pg.K_F5:
+            try: e.save_snapshot(self.snapshot_path); self.message = f"Saved {self.snapshot_path}"
+            except (OSError, ValueError) as exc: self.message = str(exc)
+        elif k == pg.K_F9:
+            try: e.load_snapshot(self.snapshot_path); self.message = f"Loaded {self.snapshot_path}"
+            except (OSError, ValueError) as exc: self.message = str(exc)
         elif k == pg.K_u:
             e.scheduler.pause()
             e.unlock()
@@ -240,6 +259,10 @@ class Viewer:
         else:
             self.zoom(amount)
 
+    def text(self, value):
+        if self.speech_text is not None:
+            self.speech_text = (self.speech_text + value)[:400]
+
     def zoom(self, d):
         self.scale = max(.15, min(3, self.scale*1.2**d))
 
@@ -305,6 +328,11 @@ class Viewer:
             pg.draw.circle(s, e.profiles[k]["color"], r.center, radius)
             glyph = self.small.render(str(list(e.roster).index(k)+1), True, BG)
             s.blit(glyph, glyph.get_rect(center=r.center))
+        r = rect(e.overseer_position)
+        pg.draw.circle(s, "#f0c36a", r.center, max(5, int(unit*.42)))
+        pg.draw.circle(s, "#442f18", r.center, max(2, int(unit*.30)), 2)
+        glyph = self.small.render("O", True, "#442f18")
+        s.blit(glyph, glyph.get_rect(center=r.center))
         if self.debug or self.fov:
             visible = set(view["tiles"])
             shade = pg.Surface((int(unit)+2, int(unit)+2), pg.SRCALPHA)
@@ -330,7 +358,7 @@ class Viewer:
             record = e.escaped[self.agent]
             location = f'Escaped through the {record["exit"]} door at decision {record["decision"]}'
         self.label(f'{self.agent.capitalize()}  ·  {location}', 14, a.bottom+7, e.profiles[self.agent]["color"])
-        hint = "Space  Run/pause     N  Step     T  Terminal     H  Controls"
+        hint = "WASD  Overseer     C  Speak     Space  Run/pause     N  Step     F5/F9  Save/load"
         if e.scheduler.pending_actor:
             actor = e.scheduler.pending_actor
             hint = f'{actor.title()} · {e.scheduler.diagnostics(actor)["state"]}    Space cancels'
@@ -339,6 +367,9 @@ class Viewer:
         else:
             hint = self.message or hint
         self.label(e.scheduler.error or hint, 14, a.bottom+33, DIM, self.small)
+        if self.speech_text is not None:
+            pg.draw.rect(s, PANEL, (14, a.bottom-36, max(250, a.w-28), 28), border_radius=4)
+            self.label("Say: " + self.speech_text + "▏", 22, a.bottom-32, INK, self.small)
         if self.help:
             self.draw_help()
         if self.terminal is not None:
@@ -373,11 +404,13 @@ class Viewer:
     def draw_help(self):
         controls = (
             "1–3 / Tab   Select or cycle agent", "Click marker or name   Select agent",
-            "WASD   Walk     Right-click floor   Move to tile", "E / F   Inspect / interact     Q   Cycle target",
+            "WASD   Move Overseer     Right-click floor   Move selected agent", "C   Speak to agents in hearing range",
+            "E / F   Inspect / interact     Q   Cycle target",
             "Space   Run or pause     N   Step one decision", "I   Inspector     [ / ]   Change tab",
             "Wheel over inspector or PgUp/PgDn   Scroll", "Arrows   Pan     Wheel over map or +/-   Zoom",
             "Home   Fit map     V   Sight     F3   Collision", "U   Release locks     R   Reset office",
-            "T   Overseer terminal keyboard", "H   Close controls     Esc   Quit",
+            "T   Overseer terminal keyboard", "F5 / F9   Save / load checkpoint",
+            "H   Close controls     Esc   Quit",
         )
         box = pg.Rect(10, 60, min(375, self.screen.get_width()-20), 0)
         lines = [line for control in controls for line in wrapped(self.font, control, box.w-24)]
@@ -397,10 +430,13 @@ def run(engine):
         while True:
             dt = clock.tick(30)/1000
             for ev in pg.event.get():
-                if ev.type == pg.QUIT or (ev.type == pg.KEYDOWN and ev.key == pg.K_ESCAPE and viewer.terminal is None):
+                if ev.type == pg.QUIT or (ev.type == pg.KEYDOWN and ev.key == pg.K_ESCAPE
+                                           and viewer.terminal is None and viewer.speech_text is None):
                     return
                 elif ev.type == pg.KEYDOWN:
                     viewer.key(ev.key)
+                elif ev.type == pg.TEXTINPUT:
+                    viewer.text(ev.text)
                 elif ev.type == pg.MOUSEWHEEL:
                     viewer.wheel(ev.y, pg.mouse.get_pos())
                 elif ev.type == pg.MOUSEBUTTONDOWN:
