@@ -174,7 +174,14 @@ class Engine:
                 data = unpack(value["value"])
                 if cls is AgentMemory:
                     data["said"] = deque(data["said"], maxlen=4); data["heard"] = deque(data["heard"], maxlen=8)
-                if cls is Activity and data.get("destination") is not None: data["destination"] = tuple(data["destination"])
+                if cls is Activity:
+                    if data.get("destination") is not None:
+                        data["destination"] = tuple(data["destination"])
+                    # Activity.last_result is a Result dataclass. asdict() flattened
+                    # it to a plain mapping when saving, so rebuild it here; the
+                    # engine and inspector both expect a dataclass instance.
+                    if data.get("last_result") is not None:
+                        data["last_result"] = Result(**data["last_result"])
                 return cls(**data)
             raise ValueError("Snapshot contains an unsupported value.")
         try:

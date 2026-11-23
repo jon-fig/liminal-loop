@@ -94,6 +94,19 @@ class OverseerAndSnapshotTests(unittest.TestCase):
             self.assertFalse(e.scheduler.running)
             self.assertEqual(json.loads(path.read_text())["version"], 1)
 
+    def test_snapshot_restores_last_result_as_dataclass(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "snapshot.json"
+            e = Engine()
+            e.act("jay", {"action": "wait"})
+            e.save_snapshot(path)
+            restored = Engine()
+            restored.load_snapshot(path)
+            # Both the decision context and the inspector serialize last_result
+            # with dataclasses.asdict(), which requires the restored dataclass.
+            self.assertIsNotNone(restored.context("jay").last_result)
+            restored.scheduler.step_decision()
+
     def test_snapshot_validation_and_corrupt_file(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "snapshot.json"
