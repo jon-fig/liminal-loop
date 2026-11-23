@@ -80,7 +80,7 @@ class TerminalTests(unittest.TestCase):
         e.act("mark", dict(action="inspect", object_id=TERMINAL))
         self.assertEqual(e.memory["mark"].inspected_slots, {0: "I"})
         self.assertEqual(self.place("mark", dict(slot=1, letter="V")).observation["outcome"], "repeat")
-        self.assertEqual(e.memory["mark"].placements, {(1, "V"): False})
+        self.assertEqual(e.memory["mark"].placements, {(0, "I"): True, (1, "V"): False})
         e.act("jay", dict(action="speak", message="The first slot accepted I."))
         e.reset()
         self.assertIn("first slot accepted", str(e.memory["mark"].heard))

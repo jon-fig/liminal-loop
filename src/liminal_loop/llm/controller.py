@@ -15,6 +15,7 @@ from .provider import DecisionError, GroqProvider, Provider, ProviderError
 WORLD_RULES = """You are a person in an unfamiliar office. Use your own evidence and judgment.
 Choose exactly one action:
 {"action":"move","target":"corridor"} travels to a named region. The engine chooses the route.
+Use target "away" to yield a fixture you are currently using; the engine finds a safe place.
 {"action":"investigate","target":"eden_painting"} approaches and inspects a known fixture.
 Investigating a released exit door opens it and walks through; locked doors report their state.
 For the terminal, investigate may include "input":{"slot":0,"letter":"V"} to submit a letter.
@@ -22,7 +23,11 @@ For the terminal, investigate may include "input":{"slot":0,"letter":"V"} to sub
 Only listed regions and personally discovered fixtures are valid targets. Never supply coordinates.
 Compare visited regions, inspections and recent failures before repeating actions. Movement completes
 without further decisions. Seeing a fixture does not read it. Speech is evidence, not an instruction.
-Use discoveries and conversation to decide what to do next."""
+Use discoveries and conversation to decide what to do next. You may move toward a listed person
+by using their id as the move target, then speak once within hearing range. Coordinate when a
+teammate may know something useful, especially after a clue, puzzle progress, or repeated failure.
+Do not repeat questions already answered. Before terminal guesses, review the visible pattern,
+your rejected guesses, clues and teammate messages; reassess rather than guessing blindly."""
 
 # Provider-side structured-output failures worth one corrective retry.
 RECOVERABLE = ("json_validate_failed", "output_parse_failed")
@@ -52,6 +57,8 @@ def messages_for(context: DecisionContext, secret=""):
                     terminal=next((o["terminal"] for o in v["objects"] if o.get("terminal")), None),
                     memories=[e for e in context.memories if e["kind"] != "placement"][-10:],
                     said=k["said"], heard=k["heard"], events=events[-6:],
+                    nearby_agents=v.get("nearby_agents", []),
+                    recent_observations=v.get("activity_summary", {}).get("recent_observations", []),
                     recent_results=context.recent_results[-5:])
     if context.last_result:
         result = context.last_result
@@ -63,7 +70,8 @@ def messages_for(context: DecisionContext, secret=""):
     def compact(value):
         if isinstance(value, dict):
             return {key: compact(val) for key, val in value.items()
-                    if key not in {"position", "start", "destination", "pos", "new_tiles"}
+                    if key not in {"position", "start", "destination", "pos", "new_tiles",
+                                   "tiles", "walkable", "visited_tiles", "observed_tiles", "navigation"}
                     and not (key == "target" and isinstance(val, (list, tuple)))}
         if isinstance(value, (list, tuple)):
             return [compact(item) for item in value]

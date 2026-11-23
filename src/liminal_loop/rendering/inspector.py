@@ -52,13 +52,13 @@ def sections(engine, agent, view, tab):
             ("Adaptability", [traits["adaptability"]]),
         ]
     if tab == "Perception":
-        objects = [f'{o["name"]} · {o["kind"]} · {o["pos"]} · {o["distance"]} steps'
+        objects = [f'{o["name"]} · {o["kind"]} · {"nearby" if o["near"] else "in view"}'
                    + (f' · {o["state"]}' if "state" in o else "") for o in view["objects"]]
         return [
-            ("Visible agents", [f"{name.capitalize()}  ·  {pos}" for name, pos in view["agents"].items()]),
+            ("Room", [display_name(view["room"])]),
+            ("Visible agents", [name.capitalize() for name in view["agents"]]),
             ("Visible objects", objects),
-            ("Known exits", [f"{name}  ·  {pos}" for name, pos in view["known_exits"].items()]),
-            ("Current observation", [json.dumps(view, ensure_ascii=False)]),
+            ("Known exits", [display_name(name) for name in view["known_exits"]]),
         ]
     if tab == "Knowledge":
         return [
@@ -68,8 +68,7 @@ def sections(engine, agent, view, tab):
                                             for (s, l), ok in memory.placements.items()]),
             ("Slots seen on inspection", [f'{s} · {l}' for s, l in memory.inspected_slots.items()]),
             ("Visited rooms", [display_name(room) for room in memory.visited_rooms]),
-            ("Discovered objects", [f"{key}  ·  {pos}" for key, pos in memory.locations.items()]),
-            ("Navigation", [f"{len(memory.visited_tiles)} tiles visited · {len(memory.walkable)} remembered as walkable"]),
+            ("Discovered objects", [key.replace("_", " ").title() for key in memory.locations]),
         ]
     if tab == "Memory":
         return [
@@ -81,10 +80,15 @@ def sections(engine, agent, view, tab):
         attempts = engine.scheduler.diagnostics(agent).get("history", [])
         latest = attempts[-1] if attempts else {}
         return [
+            ("Recent world activity", [f"T{event['tick']} · {event['summary']}"
+                                        for event in reversed(engine.world_activity)]),
             ("Controller", [type(engine.controllers[agent]).__name__]),
             ("State", [activity.state]),
             ("Next scheduled agent", [(engine.scheduler.next_agent or "None").capitalize()]),
             ("Current destination", [str(activity.destination)] if activity.destination else []),
+            ("Developer navigation diagnostics", [f'{len(memory.visited_tiles)} visited · {len(memory.observed_tiles)} observed · '
+                                                    f'{len(memory.walkable)} walkable cells',
+                                                   json.dumps(list(engine.goals[agent])[-4:])]),
             ("Last requested action", [json.dumps(activity.last_action)] if activity.last_action else []),
             ("Model dispatch to world", [f'Request {latest["sequence"]}, decision {latest["world_tick"]}'] if "world_tick" in latest else []),
             ("Last model attempt", [str(latest.get("category") or latest.get("status"))] if latest else []),
@@ -136,7 +140,8 @@ def sections(engine, agent, view, tab):
         if latest_error:
             r = latest_error
             provider_error = [f'{r["agent"]} · HTTP {r["http_status"]} · {r.get("code") or r["category"]}',
-                              r.get("request_id") or "Request ID unavailable", r["explanation"], r["status"]]
+                              r.get("request_id") or "Request ID unavailable",
+                              r.get("provider_message") or r["explanation"], r["status"]]
         attempts = []
         for r in reversed(history):
             line = f'#{r["sequence"]} {r["agent"]} · {r["provider"]}/{r["model"]} · {r["status"]}'

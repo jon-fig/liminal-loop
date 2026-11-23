@@ -44,8 +44,8 @@ class ViewerTest(unittest.TestCase):
                 ui.key(number)
                 if agent != "stan":
                     ui.key(pg.K_f)
-                ui.key(pg.K_w)
-                ui.key(pg.K_w)
+                ui.manual(dict(action="move_to", target=(x, 3)))
+                ui.manual(dict(action="move_to", target=(x, 2)))
                 self.assertIn(agent, e.escaped)
             self.assertTrue(e.complete)
             with patch.object(pg.time, "get_ticks", return_value=10) as clock:
@@ -77,8 +77,13 @@ class ViewerTest(unittest.TestCase):
             engine = Engine()
             ui = Viewer(engine)
             ui.draw()
+            original_jay = engine.positions["jay"]
+            overseer_start = engine.overseer_position
+            engine.scheduler.resume()
             ui.key(pygame.K_w)
-            self.assertEqual(engine.positions["jay"], (7, 13))
+            self.assertEqual(engine.positions["jay"], original_jay)
+            self.assertNotEqual(engine.overseer_position, overseer_start)
+            self.assertTrue(engine.scheduler.running)
             for key in (pygame.K_TAB, pygame.K_F3, pygame.K_v, pygame.K_EQUALS,
                         pygame.K_h, pygame.K_u):
                 ui.key(key)

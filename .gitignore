@@ -13,3 +13,4 @@ dist/
 .aws/
 *.pem
 *.key
+snapshots/ 
