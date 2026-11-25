@@ -47,6 +47,7 @@ class Movement:
     goal: str | None = None
     replans: int = 0
     target_agent: str | None = None
+    authoritative: bool = False
 
 
 class Engine:
@@ -334,6 +335,19 @@ class Engine:
     def passable(self, p):
         return self.map.floor(p) and not self.blocked_door(p) and not self.occupied(p)
 
+    def _manual_walkable(self, agent):
+        """Authoritative floor for Overseer-directed manual movement only.
+
+        Controllers keep using the agent's personally observed map; manual
+        commands are an administrative shortcut for testing the office.
+        """
+        cells = {(x, y) for y in range(self.map.height) for x in range(self.map.width)
+                 if self.map.floor((x, y)) and not self.blocked_door((x, y))}
+        blocked = {pos for actor, pos in self.positions.items()
+                   if actor != agent and actor not in self.escaped}
+        blocked.add(self.overseer_position)
+        return cells.difference(blocked)
+
     def occupied(self, p):
         return p == getattr(self, "overseer_position", None) or any(
             pos == p and agent not in self.escaped for agent, pos in self.positions.items())
@@ -410,20 +424,24 @@ class Engine:
                 break
         return results
 
-    def act(self, agent, action):
-        """Run one submitted action to completion, using the same path as timed play."""
+    def act(self, agent, action, *, manual=False):
+        """Run one submitted action to completion, using the same path as timed play.
+
+        ``manual`` is the Overseer console override: agent-directed movement may
+        route through floor the employee has not personally observed yet.
+        """
         if self.movement:
             if isinstance(action, dict) and action.get("action") == "speak" and agent != self.movement.agent:
                 return self._busy_speech(agent, action)
             return Result(False, "Movement in progress")
         if isinstance(agent, str) and agent in self.profiles and agent not in self.escaped:
             self.scheduler.cancel_request()
-        result = self.start_action(agent, action)
+        result = self.start_action(agent, action, manual=manual)
         while self.movement:
             result = self.continue_move()
         return result
 
-    def start_action(self, agent, action):
+    def start_action(self, agent, action, *, manual=False):
         if not isinstance(agent, str) or agent not in self.profiles or not isinstance(action, dict):
             return Result(False, "Invalid actor or action")
         if not isinstance(action.get("action"), str):
@@ -478,7 +496,7 @@ class Engine:
                 return self._finish(agent, Result(False, "Listener out of range", dict(reason="out_of_range")))
             return self._finish(agent, self._apply(agent, dict(action="speak", message=action["text"]), view))
         if action.get("action") == "move_to":
-            return self._start_move(agent, action.get("target"), view)
+            return self._start_move(agent, action.get("target"), view, authoritative=manual)
         if action.get("action") == "explore":
             return self._start_explore(agent, action.get("region_id"), view)
         if action.get("action") == "inspect":
@@ -576,22 +594,32 @@ class Engine:
                             f"{self.profiles[agent]['name']} is approaching {self.profiles[target]['name']}.")
         return self.continue_move(view)
 
-    def _start_move(self, agent, target, view):
+    def _start_move(self, agent, target, view, authoritative=False):
         if not (isinstance(target, (tuple, list)) and len(target) == 2 and all(type(v) is int for v in target)):
             return self._finish(agent, Result(False, "Expected a grid coordinate"))
         target = tuple(target)
+        if authoritative:
+            allowed = self._manual_walkable(agent)
+            allowed -= set(self.exit_at).difference({target})
+            fixture = next((f.id for f in self.map.fixtures.values()
+                            if f.pos == target and target not in allowed
+                            and f.kind not in {"spawn", "exit"}), None)
+        else:
+            allowed = self.memory[agent].walkable.difference(view["agents"].values())
+            fixture = next((k for k, pos in self.memory[agent].locations.items()
+                            if pos == target and target not in self.memory[agent].walkable), None)
         # A fixture tile is solid. Treat a requested fixture as an inspection so
         # the engine walks to a legal approach instead of rejecting the turn.
-        fixture = next((k for k, pos in self.memory[agent].locations.items()
-                        if pos == target and target not in self.memory[agent].walkable), None)
         if fixture is not None:
-            self.movement = Movement(agent, target, deque(), view["position"], inspect_id=fixture)
+            self.movement = Movement(agent, target, deque(), view["position"], inspect_id=fixture,
+                                     authoritative=authoritative)
             self.activity[agent].last_action = dict(action="inspect", object_id=fixture)
             return self.continue_move(view)
-        allowed = self.memory[agent].walkable.difference(view["agents"].values())
         path = shortest_path(view["position"], target, allowed.__contains__) if target in allowed else None
         if path is None:
-            if target not in self.memory[agent].observed_tiles:
+            if authoritative:
+                reason, message = "destination_blocked", "That tile is not reachable through open floor and doors."
+            elif target not in self.memory[agent].observed_tiles:
                 reason, message = "destination_unknown", "You have not observed that destination."
             elif target not in allowed:
                 reason, message = "destination_blocked", "That destination is remembered as blocked or visibly occupied."
@@ -602,7 +630,7 @@ class Engine:
         if not path:
             data = dict(position=target, target=target, arrived=True, status="arrived")
             return self._finish(agent, Result(True, "Already there", data))
-        self.movement = Movement(agent, target, deque(path), view["position"])
+        self.movement = Movement(agent, target, deque(path), view["position"], authoritative=authoritative)
         self.activity[agent].state = "Moving"
         self.activity[agent].destination = target
         return self.continue_move(view)
@@ -653,9 +681,13 @@ class Engine:
         if move.replans >= MAX_ROUTE_REPLANS:
             return False
         agent = move.agent
-        allowed = self.memory[agent].walkable.difference(view["agents"].values())
-        if self.activity[agent].last_action.get("action") == "move":
+        if move.authoritative:
+            allowed = self._manual_walkable(agent)
+            allowed -= set(self.exit_at).difference({move.target})
+        elif self.activity[agent].last_action.get("action") == "move":
             allowed = {p for p in self.map.rooms if p not in self.exit_at and self.passable(p)}
+        else:
+            allowed = self.memory[agent].walkable.difference(view["agents"].values())
         target = move.target
         if target not in allowed and move.goal:
             match = next((region for region in self._regions(agent, view) if region["id"] == move.goal), None)
@@ -699,21 +731,26 @@ class Engine:
         if move.replans > MAX_INSPECTION_REPLANS:
             failure = "The route to this fixture kept becoming blocked."
         else:
-            fixture = self.memory[agent].locations[move.inspect_id]
-            radius = perception.vision_radius(self, agent)
-            approaches = {p for p in (fixture, *neighbors(fixture))
-                          if perception.in_radius(p, fixture, radius) and line_of_sight(p, fixture, self.opaque)}
-            # Crossing an exit ends the agent's participation. Keep inspection routes inside.
-            reachable = routes_from(view["position"], lambda p: p not in self.exit_at and self.passable(p))
-            # BFS visits in increasing path length, including when two approaches tie.
-            target = next((p for p in reachable if p in approaches and p != view["position"]), None)
-            if target is not None:
-                move.target = target
-                move.steps = deque(path_to(reachable, target))
-                self.activity[agent].state = "Moving"
-                self.activity[agent].destination = target
-                return None
-            failure = "No legal inspection position is reachable."
+            fixture = self.memory[agent].locations.get(move.inspect_id)
+            if fixture is None and move.authoritative:
+                fixture = self.map.fixtures[move.inspect_id].pos
+            if fixture is None:
+                failure = "That fixture has not been discovered."
+            else:
+                radius = perception.vision_radius(self, agent)
+                approaches = {p for p in (fixture, *neighbors(fixture))
+                              if perception.in_radius(p, fixture, radius) and line_of_sight(p, fixture, self.opaque)}
+                # Crossing an exit ends the agent's participation. Keep inspection routes inside.
+                reachable = routes_from(view["position"], lambda p: p not in self.exit_at and self.passable(p))
+                # BFS visits in increasing path length, including when two approaches tie.
+                target = next((p for p in reachable if p in approaches and p != view["position"]), None)
+                if target is not None:
+                    move.target = target
+                    move.steps = deque(path_to(reachable, target))
+                    self.activity[agent].state = "Moving"
+                    self.activity[agent].destination = target
+                    return None
+                failure = "No legal inspection position is reachable."
 
         self.movement = None
         if move.inspect_id in self.reservations and self.reservations[move.inspect_id] == agent:

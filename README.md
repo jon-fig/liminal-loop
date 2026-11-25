@@ -89,7 +89,7 @@ The fourteenth correct placement releases both locks. The doors are still closed
 
 With the default roster the viewer opens paused with Jay selected. Press **V** to see her sight radius, then **N** to run her first decision. Press **N** again for Mark's decision. Open **Perception** to compare what each can see. Walk Jay up to the garden painting and press **E**. Switch to Mark's **Knowledge** tab to compare his readings with Jay's.
 
-Press **W/A/S/D** to walk the distinct Overseer marker around the office while the simulation continues. Press **C** and type to speak to agents within hearing range; the message uses the ordinary hearing, conversation, and activity systems. Press **Space** only when you want to pause or resume. Press **T** anywhere to open the remote Overseer keyboard. Select a numbered slot with the arrows or a click, then type or click a letter to submit it. The keyboard advances after a correct placement. For a reset test, submit **V** once to each of slots **0–5**. The new cycle starts immediately. Remote attempts are credited to the Overseer and spend zero agent decisions. Use the **Puzzle** tab to review attempts across the reset. **F5** saves and **F9** restores `snapshots/dev-checkpoint.json`; these actions require a decision boundary with no movement or pending provider request.
+Press **W/A/S/D** to walk the distinct Overseer marker around the office while the simulation continues. Hold **Shift** with **W/A/S/D** to nudge the selected employee one tile, or right-click any open floor tile or fixture to route that employee there. Manual routes use the office's authoritative floor plan so the Overseer can stage a test before an employee has explored that area; controller decisions still use only each employee's personal map. Right-clicking a door walks the selected employee to it and inspects its state; press **F** to open it once released. Press **C** and type to speak to agents within hearing range; the message uses the ordinary hearing, conversation, and activity systems. Press **Space** only when you want to pause or resume. Press **T** anywhere to open the remote Overseer keyboard. Select a numbered slot with the arrows or a click, then type or click a letter to submit it. The keyboard advances after a correct placement. For a reset test, submit **V** once to each of slots **0–5**. The new cycle starts immediately. Remote attempts are credited to the Overseer and spend zero agent decisions. Use the **Puzzle** tab to review attempts across the reset. **F5** saves and **F9** restores `snapshots/dev-checkpoint.json`; these actions require a decision boundary with no movement or pending provider request.
 
 <details>
 <summary>Overseer solution and ending walkthrough</summary>
@@ -107,7 +107,8 @@ From a blank display at slot 0, type **INAGADDADAVIDA**. Close the keyboard with
 | Wheel over the inspector / PgUp, PgDn | Scroll the current tab |
 | Space | Run or pause. Pausing cancels pending provider work. Resume retries the same agent. |
 | N | Finish one decision, including an in-flight move or request, then pause |
-| W A S D / right-click a map tile | Move the Overseer / request a destination for the selected agent |
+| W A S D / right-click a map tile | Move the Overseer / route the selected agent to open floor or a fixture |
+| Shift + W A S D | Nudge the selected agent one tile |
 | C | Type a message to agents in hearing range; Enter sends, Esc cancels |
 | F5 / F9 | Save / load the development checkpoint at `snapshots/dev-checkpoint.json` |
 | Q / E / F | Cycle nearby fixtures / inspect / interact. F at the terminal opens the Overseer keyboard. |

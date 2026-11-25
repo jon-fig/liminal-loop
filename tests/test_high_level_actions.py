@@ -87,6 +87,45 @@ def test_terminal_submission_and_released_door_escape():
     assert e.complete
 
 
+def test_overseer_manual_move_keeps_agent_memory_boundary():
+    e = Engine(active_agents=['jay'])
+    spawn = e.positions['jay']
+    target = (30, 4)
+    assert target not in e.memory['jay'].observed_tiles
+
+    # Controller-style movement still follows the employee's personal map.
+    refused = e.act('jay', dict(action='move_to', target=target))
+    assert not refused.ok and refused.observation['reason'] == 'destination_unknown'
+    assert e.positions['jay'] == spawn
+
+    # The Overseer's manual control deliberately uses authoritative geometry.
+    moved = e.act('jay', dict(action='move_to', target=target), manual=True)
+    assert moved.ok and e.positions['jay'] == target
+    assert target in e.memory['jay'].observed_tiles
+
+
+def test_overseer_manual_move_respects_closed_doors_until_opened():
+    e = Engine(active_agents=['jay'])
+    target = (30, 4)
+    assert e.act('jay', dict(action='move_to', target=target), manual=True).ok
+    # Locked and closed doors still block the exit; manual control is not teleporting.
+    assert not e.act('jay', dict(action='move_to', target=(30, 2)), manual=True).ok
+    e.unlock()
+    assert not e.act('jay', dict(action='move_to', target=(30, 2)), manual=True).ok
+    assert e.act('jay', dict(action='interact', object_id='left')).ok
+    escaped = e.act('jay', dict(action='move_to', target=(30, 2)), manual=True)
+    assert escaped.observation['status'] == 'escaped' and e.escaped['jay']['exit'] == 'left'
+
+
+def test_overseer_can_click_an_unseen_door_to_inspect_it():
+    e = Engine(active_agents=['jay'])
+    assert 'left' not in e.memory['jay'].locations
+    result = e.act('jay', dict(action='move_to', target=(30, 3)), manual=True)
+    assert result.ok and result.observation['state'] == 'LOCKED'
+    assert e.positions['jay'] == (30, 4)
+    assert 'left' in e.memory['jay'].locations
+
+
 def test_region_entry_discovers_without_reading_and_no_duplicates():
     e = Engine(active_agents=['jay'])
     assert e.act('jay', dict(action='move', target='exit_lobby')).ok

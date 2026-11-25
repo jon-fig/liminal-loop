@@ -87,7 +87,7 @@ class Viewer:
         self.e.scheduler.pause()
         if self.e.movement:
             self.e.interrupt_move("Overseer took control")
-        res = self.e.act(self.agent, action)
+        res = self.e.act(self.agent, action, manual=True)
         self.message = res.message
         if "content" in res.observation:
             if self.inspector.open:
@@ -147,7 +147,11 @@ class Viewer:
                 self.message = f"{candidate.title()} is inactive."
         elif k in (pg.K_w, pg.K_s, pg.K_a, pg.K_d):
             dx, dy = {pg.K_w:(0,-1), pg.K_s:(0,1), pg.K_a:(-1,0), pg.K_d:(1,0)}[k]
-            if not e.move_overseer(dx, dy): self.message = "The Overseer cannot move there."
+            if pg.key.get_mods() & pg.KMOD_SHIFT:
+                x, y = e.positions[self.agent]
+                self.manual(dict(action="move_to", target=(x+dx, y+dy)))
+            elif not e.move_overseer(dx, dy):
+                self.message = "The Overseer cannot move there."
         elif k in (pg.K_e, pg.K_f, pg.K_q):
             near = self.nearby()
             if k == pg.K_q:
@@ -358,7 +362,7 @@ class Viewer:
             record = e.escaped[self.agent]
             location = f'Escaped through the {record["exit"]} door at decision {record["decision"]}'
         self.label(f'{self.agent.capitalize()}  ·  {location}', 14, a.bottom+7, e.profiles[self.agent]["color"])
-        hint = "WASD  Overseer     C  Speak     Space  Run/pause     N  Step     F5/F9  Save/load"
+        hint = "WASD  Overseer     Shift+WASD  Agent     C  Speak     Space  Run/pause     N  Step     F5/F9  Save/load"
         if e.scheduler.pending_actor:
             actor = e.scheduler.pending_actor
             hint = f'{actor.title()} · {e.scheduler.diagnostics(actor)["state"]}    Space cancels'
@@ -404,7 +408,9 @@ class Viewer:
     def draw_help(self):
         controls = (
             "1–3 / Tab   Select or cycle agent", "Click marker or name   Select agent",
-            "WASD   Move Overseer     Right-click floor   Move selected agent", "C   Speak to agents in hearing range",
+            "WASD   Move Overseer     Shift+WASD   Move selected agent one tile",
+            "Right-click floor   Route selected agent anywhere (manual override)",
+            "C   Speak to agents in hearing range",
             "E / F   Inspect / interact     Q   Cycle target",
             "Space   Run or pause     N   Step one decision", "I   Inspector     [ / ]   Change tab",
             "Wheel over inspector or PgUp/PgDn   Scroll", "Arrows   Pan     Wheel over map or +/-   Zoom",

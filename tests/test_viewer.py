@@ -83,7 +83,11 @@ class ViewerTest(unittest.TestCase):
             ui.key(pygame.K_w)
             self.assertEqual(engine.positions["jay"], original_jay)
             self.assertNotEqual(engine.overseer_position, overseer_start)
-            self.assertTrue(engine.scheduler.running)
+            pygame.key.set_mods(pygame.KMOD_SHIFT)
+            ui.key(pygame.K_w)
+            pygame.key.set_mods(0)
+            self.assertEqual(engine.positions["jay"], (original_jay[0], original_jay[1]-1))
+            self.assertFalse(engine.scheduler.running)
             for key in (pygame.K_TAB, pygame.K_F3, pygame.K_v, pygame.K_EQUALS,
                         pygame.K_h, pygame.K_u):
                 ui.key(key)

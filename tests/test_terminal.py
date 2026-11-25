@@ -174,6 +174,15 @@ class TerminalTests(unittest.TestCase):
         self.assertFalse(e.placement_totals["correct"])
         self.assertEqual(e.positions, {a: e.map.fixtures[a].pos for a in e.profiles})
 
+    def test_overseer_finishing_letter_releases_both_locks(self):
+        e = self.e
+        answer = TITLE.replace("-", "")
+        for slot, letter in enumerate(answer[:-1]):
+            self.assertTrue(e.overseer_place(slot, letter).ok)
+        self.assertEqual(set(e.doors.values()), {Door.LOCKED})
+        self.assertTrue(e.overseer_place(13, answer[-1]).ok)
+        self.assertEqual(set(e.doors.values()), {Door.CLOSED})
+
     def test_overseer_fault_reset_cancels_route_without_spending_a_turn(self):
         e = self.e
         for slot in (0, 1, 2, 3, 4):
