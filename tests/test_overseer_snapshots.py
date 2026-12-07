@@ -41,6 +41,17 @@ class OverseerAndSnapshotTests(unittest.TestCase):
         self.assertEqual(e.world_activity[-1]["type"], "speech")
         self.assertTrue(e.scheduler.running)
 
+    def test_agent_speech_to_overseer_appears_in_office_conversation(self):
+        e = Engine()
+        e.overseer_position = e.map.fixtures["hangman_terminal"].pos
+        result = e.act("jay", {"action": "speak", "target": "overseer", "text": "The right door is open."})
+        self.assertTrue(result.ok, result.message)
+        event = e.conversation[-1]
+        self.assertEqual(event["speaker"], "jay")
+        self.assertEqual(event["target"], "overseer")
+        self.assertIn("overseer", event["listeners"])
+        self.assertEqual(event["message"], "The right door is open.")
+
     def test_conversation_teaches_a_report_without_claiming_direct_observation(self):
         e = Engine()
         e.positions.update(jay=(7, 14), mark=(8, 14))
@@ -93,6 +104,22 @@ class OverseerAndSnapshotTests(unittest.TestCase):
             self.assertEqual(e.puzzle.public()["correct"], saved)
             self.assertFalse(e.scheduler.running)
             self.assertEqual(json.loads(path.read_text())["version"], 1)
+
+    def test_snapshot_round_trip_preserves_wrong_word_guesses(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "word-guess.json"
+            e = Engine(active_agents=["jay"])
+            e.act("jay", {"action": "move", "target": "exit_lobby"})
+            e.act("jay", {"action": "investigate", "target": "hangman_terminal",
+                          "input": {"word": "wrong title"}})
+            e.save_snapshot(path)
+
+            restored = Engine(active_agents=["jay"])
+            restored.load_snapshot(path)
+            self.assertEqual(restored.puzzle.wrong_words, {"WRONGTITLE"})
+            repeated = restored.act("jay", {"action": "investigate", "target": "hangman_terminal",
+                                             "input": {"word": "Wrong-Title"}})
+            self.assertEqual(repeated.observation["outcome"], "repeat")
 
     def test_snapshot_restores_last_result_as_dataclass(self):
         with tempfile.TemporaryDirectory() as folder:

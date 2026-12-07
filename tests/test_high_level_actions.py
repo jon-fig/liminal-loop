@@ -75,7 +75,8 @@ def test_speech_validation(target):
     assert not e.conversation
 
 
-def test_terminal_submission_and_released_door_escape():
+@pytest.mark.parametrize('exit_door', ['left', 'right'])
+def test_terminal_submission_and_released_door_escape(exit_door):
     e = Engine(active_agents=['jay'])
     assert e.act('jay', dict(action='move', target='exit_lobby')).ok
     assert e.act('jay', dict(action='investigate', target='hangman_terminal')).ok
@@ -83,8 +84,28 @@ def test_terminal_submission_and_released_door_escape():
         assert e.act('jay', dict(action='investigate', target='hangman_terminal',
                                  input=dict(slot=slot, letter=letter))).ok
     assert e.puzzle.status == 'solved'
-    assert e.act('jay', dict(action='investigate', target='left')).ok
+    assert e.act('jay', dict(action='investigate', target=exit_door)).ok
     assert e.complete
+
+
+def test_terminal_accepts_a_full_word_guess_and_repeated_wrong_words_cost_one_mistake():
+    e = Engine(active_agents=['jay'])
+    assert e.act('jay', dict(action='move', target='exit_lobby')).ok
+    wrong = dict(action='investigate', target='hangman_terminal', input=dict(word='wrong title'))
+    first = e.act('jay', wrong)
+    assert first.observation['outcome'] == 'incorrect'
+    assert first.observation['mistakes_remaining'] == 5
+    repeated = e.act('jay', wrong)
+    assert repeated.observation['outcome'] == 'repeat'
+    assert repeated.observation['mistakes_remaining'] == 5
+
+    solved = e.act('jay', dict(action='investigate', target='hangman_terminal',
+                               input=dict(word='In-A-Gadda-Da-Vida')))
+    assert solved.ok
+    assert e.puzzle.status == 'solved'
+    assert set(e.placed_by) == set(range(14))
+    assert e.act('jay', dict(action='investigate', target='right')).ok
+    assert e.escaped['jay']['exit'] == 'right'
 
 
 def test_overseer_manual_move_keeps_agent_memory_boundary():
