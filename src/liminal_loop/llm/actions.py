@@ -23,6 +23,8 @@ ACTION_SCHEMA = {"oneOf": [
     action_schema("investigate", target=OBJECT_ID,
                   input=object_schema(slot={"type": "integer", "minimum": 0, "maximum": SLOTS-1},
                                       letter={"enum": list(LETTERS)})),
+    action_schema("investigate", target=OBJECT_ID,
+                  input=object_schema(word={"type": "string", "minLength": 1, "maxLength": 80})),
     action_schema("speak", target=OBJECT_ID, text={"type": "string", "pattern": r"\S", "maxLength": 400}),
 ]}
 _VALIDATOR = Draft202012Validator(ACTION_SCHEMA)

@@ -143,7 +143,8 @@ class Engine:
             "cycle": self.cycle, "tick": self.tick, "positions": self.positions, "overseer_position": self.overseer_position,
             "elapsed": max(0.0, time.monotonic() - self.started_at), "finished": self.finished_at is not None,
             "doors": {k: v.value for k, v in self.doors.items()}, "puzzle": {"signals": self.puzzle.signals,
-                "correct": self.puzzle.correct, "wrong": self.puzzle.wrong}, "placed_by": self.placed_by,
+                "correct": self.puzzle.correct, "wrong": self.puzzle.wrong,
+                "wrong_words": getattr(self.puzzle, "wrong_words", set())}, "placed_by": self.placed_by,
             "escaped": self.escaped, "departure_views": self.departure_views, "memory": self.memory,
             "recent": self.recent, "recent_results": self.recent_results, "activity": self.activity,
             "reservations": self.reservations, "goals": self.goals, "events": self.events,
@@ -206,12 +207,19 @@ class Engine:
             active_positions = [tuple(pos) for agent, pos in state["positions"].items() if agent not in state["escaped"]]
             if len(active_positions) != len(set(active_positions)) or tuple(state["overseer_position"]) in active_positions:
                 raise ValueError("Snapshot contains overlapping actors.")
-            if set(state["doors"]) != set(self.doors) or set(state["puzzle"]) != {"signals", "correct", "wrong"}:
+            if (set(state["doors"]) != set(self.doors)
+                    or set(state["puzzle"]) not in ({"signals", "correct", "wrong"},
+                                                    {"signals", "correct", "wrong", "wrong_words"})):
                 raise ValueError("Snapshot puzzle or door state is malformed.")
             if any(v not in {s.value for s in Door} for v in state["doors"].values()):
                 raise ValueError("Snapshot contains an invalid door state.")
             if (not isinstance(state["puzzle"]["correct"], dict) or not isinstance(state["puzzle"]["wrong"], set)
                     or not isinstance(state["puzzle"]["signals"], set)):
+                raise ValueError("Snapshot terminal state is invalid.")
+            if ("wrong_words" in state["puzzle"]
+                    and (not isinstance(state["puzzle"]["wrong_words"], set)
+                         or any(not isinstance(word, str) or len(word) > 80 or not word.isalpha()
+                                for word in state["puzzle"]["wrong_words"]))):
                 raise ValueError("Snapshot terminal state is invalid.")
             if any(type(slot) is not int or not 0 <= slot < 14 or letter not in "ADGINV" for slot, letter in state["puzzle"]["correct"].items()):
                 raise ValueError("Snapshot terminal state is invalid.")
@@ -238,6 +246,7 @@ class Engine:
         puzzle = state.pop("puzzle")
         self.puzzle = self.puzzle_type(self.config["puzzle"])
         self.puzzle.signals, self.puzzle.correct, self.puzzle.wrong = puzzle["signals"], puzzle["correct"], puzzle["wrong"]
+        self.puzzle.wrong_words = puzzle.get("wrong_words", set())
         for key, value in state.items():
             if key in {"scheduler", "elapsed", "finished"}: continue
             setattr(self, {"activity_id": "_activity_id"}.get(key, key), value)
@@ -488,13 +497,14 @@ class Engine:
                                         f"{self.profiles[agent]['name']} is using {self.objects[target]['name']}.")
                 self.movement = Movement(agent, self.memory[agent].locations[target], deque(), view["position"], inspect_id=target)
                 return self.continue_move(view)
-            if target == agent or target not in self.profiles:
+            if target == agent or (target not in self.profiles and target != "overseer"):
                 return self._finish(agent, Result(False, "Invalid recipient.", dict(status="failed", reason="invalid_recipient")))
             if target in self.escaped:
                 return self._finish(agent, Result(False, "Recipient is unavailable.", dict(status="failed", reason="recipient_unavailable")))
-            if not perception.can_hear(self, target, agent):
+            if target != "overseer" and not perception.can_hear(self, target, agent):
                 return self._finish(agent, Result(False, "Listener out of range", dict(reason="out_of_range")))
-            return self._finish(agent, self._apply(agent, dict(action="speak", message=action["text"]), view))
+            return self._finish(agent, self._apply(
+                agent, dict(action="speak", target=target, message=action["text"]), view))
         if action.get("action") == "move_to":
             return self._start_move(agent, action.get("target"), view, authoritative=manual)
         if action.get("action") == "explore":
@@ -513,13 +523,14 @@ class Engine:
         if not isinstance(agent, str) or agent not in self.profiles or agent in self.escaped or not valid_action(action):
             return Result(False, "Invalid speech", dict(status="failed", reason="invalid_action"))
         target = action["target"]
-        if target == agent or target not in self.profiles:
+        if target == agent or (target not in self.profiles and target != "overseer"):
             return Result(False, "Invalid recipient.", dict(status="failed", reason="invalid_recipient"))
         if target in self.escaped:
             return Result(False, "Recipient is unavailable.", dict(status="failed", reason="recipient_unavailable"))
-        if not perception.can_hear(self, target, agent):
+        if target != "overseer" and not perception.can_hear(self, target, agent):
             return Result(False, "Listener out of range", dict(status="failed", reason="out_of_range"))
-        result = self._apply(agent, dict(action="speak", message=action["text"]), self.observe(agent))
+        result = self._apply(agent, dict(action="speak", target=target, message=action["text"]),
+                             self.observe(agent))
         result.observation.update(action="speak", target=target, status="completed")
         return result
 
@@ -917,16 +928,28 @@ class Engine:
         feedback = dict(outcome=outcome, **self.puzzle.public())
         attempt = dict(actor=actor, cycle=self.cycle, decision=self.tick, outcome=outcome)
         if outcome != "invalid":
-            slot, letter = data["slot"], data["letter"]
-            attempt.update(slot=slot, letter=letter)
-            feedback.update(slot=slot, letter=letter)
-            if outcome in ("incorrect", "correct", "repeat") and actor in self.memory:
-                self.memory[actor].remember_placement(slot, letter, outcome == "correct", self.tick, self.cycle)
-                self.store.save(actor, self.memory[actor])
+            if "word" in data:
+                attempt["word"] = data["word"]
+                feedback["word"] = data["word"]
+                if outcome == "correct" and actor in self.memory:
+                    for slot, letter in self.puzzle.correct.items():
+                        self.memory[actor].remember_placement(slot, letter, True, self.tick, self.cycle)
+                        self.memory[actor].inspected_slots[slot] = letter
+                    self.store.save(actor, self.memory[actor])
+            else:
+                slot, letter = data["slot"], data["letter"]
+                attempt.update(slot=slot, letter=letter)
+                feedback.update(slot=slot, letter=letter)
+                if outcome in ("incorrect", "correct", "repeat") and actor in self.memory:
+                    self.memory[actor].remember_placement(slot, letter, outcome == "correct", self.tick, self.cycle)
+                    self.store.save(actor, self.memory[actor])
             if outcome in self.placement_totals:
                 self.placement_totals[outcome] += 1
             if outcome == "correct":
-                self.placed_by[slot] = actor
+                if "word" in data:
+                    self.placed_by.update({slot: actor for slot in self.puzzle.correct})
+                else:
+                    self.placed_by[slot] = actor
         self.attempts.append(attempt)
         if outcome in {"correct", "incorrect"}:
             snapshot = self.puzzle.public()
@@ -1034,16 +1057,25 @@ class Engine:
             return Result(True, message, info)
         if verb == "speak" and isinstance(action.get("message"), str) and action["message"].strip():
             message = action["message"].strip()
+            target = action.get("target")
             event = dict(kind="speech", speaker=agent, message=message, tick=self.tick, cycle=self.cycle)
+            if target:
+                event["target"] = target
             heard = [a for a in self.profiles if a != agent and a not in self.escaped and perception.can_hear(self, a, agent)]
+            if target == "overseer":
+                heard.append("overseer")
             self.conversation.append(dict(**event, listeners=heard))
+            recipients = ", ".join(self.profiles[a]["name"] if a in self.profiles else "the Overseer"
+                                   for a in heard)
             self.activity_event("speech", agent, ",".join(heard) or None,
-                                f"{self.profiles[agent]['name']} spoke to {', '.join(self.profiles[a]['name'] for a in heard) or 'no one'}.")
-            for a in [agent, *heard]:
+                                f"{self.profiles[agent]['name']} spoke to {recipients or 'no one'}.")
+            for a in [agent, *(a for a in heard if a in self.profiles)]:
                 self.recent[a].append(event.copy())
             self.memory[agent].said.append(dict(message=message[:400], tick=self.tick, cycle=self.cycle))
             self.store.save(agent, self.memory[agent])
             for a in heard:
+                if a not in self.profiles:
+                    continue
                 self.memory[a].hear(event)
                 self.store.save(a, self.memory[a])
             return Result(True, message, dict(message=message))

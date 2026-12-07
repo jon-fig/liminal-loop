@@ -86,7 +86,9 @@ class ConfigurationTests(unittest.TestCase):
     def test_only_five_strict_action_shapes_and_safe_diagnostics(self):
         for action in [WAIT, {"action": "speak", "target": "mark", "text": "Here"},
                        {"action": "investigate", "target": "page"},
-                       {"action": "investigate", "target": "console", "input": {"slot": 13, "letter": "V"}}]:
+                       {"action": "investigate", "target": "console", "input": {"slot": 13, "letter": "V"}},
+                       {"action": "investigate", "target": "console", "input": {"word": "guess"}},
+                       {"action": "speak", "target": "overseer", "text": "Can you hear me?"}]:
             self.assertEqual(parse_action(json.dumps(action), TEST_KEY), action)
         for raw in ["", "one moment", "[]", '{"action":"wait","action":"wait"}',
                     '{"action":"move_to","target":[true,2]}', '{"action":"move_to","target":[1.0,2]}',

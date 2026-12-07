@@ -93,12 +93,13 @@ def test_strict_contract_and_model_controls(tmp_path):
         fmt = body["response_format"]
         assert fmt["type"] == "json_schema" and fmt["json_schema"]["strict"]
         branches = fmt["json_schema"]["schema"]["properties"]["proposal"]["anyOf"]
-        tags = [tag for branch in branches for tag in branch["properties"]["action"]["enum"]]
-        assert sorted(tags) == ["investigate", "move", "speak"]
+        tags = {tag for branch in branches for tag in branch["properties"]["action"]["enum"]}
+        assert tags == {"investigate", "move", "speak"}
         for action in [dict(action="move", target="corridor"),
                        dict(action="investigate", target="fixture"),
                        dict(action="speak", target="mark", text="Hello"),
-                       dict(action="investigate", target="terminal", input=dict(slot=0, letter="V"))]:
+                       dict(action="investigate", target="terminal", input=dict(slot=0, letter="V")),
+                       dict(action="investigate", target="terminal", input=dict(word="guess"))]:
             wire_action = dict(action)
             if action["action"] == "investigate":
                 wire_action.setdefault("input", None)

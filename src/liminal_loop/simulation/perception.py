@@ -80,8 +80,11 @@ def observe(world, agent) -> Observation:
             attempts = [attempt for attempt in world.attempts
                         if attempt.get("actor") == agent and attempt.get("cycle") == world.cycle
                         and attempt.get("outcome") == "incorrect"]
-            rejected = [dict(slot=attempt["slot"], letter=attempt["letter"]) for attempt in attempts]
+            rejected = [dict(slot=attempt["slot"], letter=attempt["letter"])
+                        for attempt in attempts if "slot" in attempt]
             item["terminal"]["recent_rejected_guesses"] = rejected[-6:]
+            rejected_words = [attempt["word"] for attempt in attempts if "word" in attempt]
+            item["terminal"]["recent_rejected_words"] = rejected_words[-6:]
             recent_failures = len(attempts[-5:])
             if recent_failures >= 3:
                 item["terminal"]["strategy_reminder"] = (
