@@ -42,10 +42,11 @@ The CLI reads `.env` in its working directory with python-dotenv. Exported envir
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `CONTROLLER_MODE` | `deterministic` | Select `llm` for the participants |
-| `LLM_PROVIDER` | `groq` | Select `groq` or `nvidia` |
+| `LLM_PROVIDER` | `groq` | Select `groq`, `nvidia` or `gemini` |
 | `GROQ_API_KEY` | empty | Required when `LLM_PROVIDER=groq` |
 | `NVIDIA_API_KEY` | empty | Required when `LLM_PROVIDER=nvidia` |
-| `LLM_MODEL` | provider default | Exact model ID: `openai/gpt-oss-120b` on Groq, `meta/llama-3.3-70b-instruct` on NVIDIA NIM |
+| `GEMINI_API_KEY` | empty | Required when `LLM_PROVIDER=gemini` |
+| `LLM_MODEL` | provider default | Exact model ID: `openai/gpt-oss-120b` on Groq, `meta/llama-3.3-70b-instruct` on NVIDIA NIM, `gemini-3.8-flash` on Gemini |
 | `LLM_BASE_URL` | `https://api.groq.com/openai/v1` | HTTPS API base |
 | `LLM_REASONING_EFFORT` | `low` on Groq GPT-OSS | low, medium, high, or default to omit the parameter |
 | `LLM_RESPONSE_FORMAT` | `json_schema` on Groq GPT-OSS | Strict action envelope or explicit json_object mode |
@@ -61,6 +62,10 @@ Groq supports strict structured outputs on its GPT-OSS models. The client calls 
 ### NVIDIA NIM
 
 Set `LLM_PROVIDER=nvidia` and fill `NVIDIA_API_KEY` from [build.nvidia.com](https://build.nvidia.com). `LLM_MODEL` accepts any NIM catalog id; `meta/llama-3.3-70b-instruct` is the default, and `meta/llama-3.1-8b-instruct` is a small alternative. The client posts to `https://integrate.api.nvidia.com/v1/chat/completions` with only `model`, `messages`, `temperature` and `max_tokens`, so Groq-only controls stay off. NIM therefore runs in `json_object` mode with local schema validation and the single corrective retry; choosing `LLM_RESPONSE_FORMAT=json_schema` or a reasoning effort fails at configuration rather than sending an unsupported parameter. NIM may not return rate-limit headers, so a 429 falls back to the configured backoff. Missing keys, rejected credentials and unknown models pause the experiment with NVIDIA NIM named in the message.
+
+### Gemini
+
+Set `LLM_PROVIDER=gemini` and fill `GEMINI_API_KEY` from [Google AI Studio](https://aistudio.google.com/apikey). The default model is `gemini-3.8-flash`; `LLM_MODEL` can select another Gemini API model that supports `generateContent`. In `.env`, set `LLM_MODEL=gemini-3.8-flash`, `LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta`, `LLM_RESPONSE_FORMAT=json_object` and `LLM_REASONING_EFFORT=default` because the checked-in example supplies Groq-specific values. The client sends the system rules as `systemInstruction`, conversation entries as Gemini `contents`, and authenticates with `x-goog-api-key`. It requests JSON MIME output and still validates each action locally. Groq-only schema and reasoning settings are not sent. Gemini usage metadata is mapped into the same input/output/total token counters used by the inspector.
 
 ## Participants
 

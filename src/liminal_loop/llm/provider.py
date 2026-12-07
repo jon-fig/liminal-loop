@@ -113,13 +113,36 @@ class GroqProvider:
 
     async def complete(self, messages):
         s = self.settings
-        name = "NVIDIA NIM" if s.provider == "nvidia" else "Groq"
-        if s.provider == "nvidia":
+        name = {"nvidia": "NVIDIA NIM", "gemini": "Gemini"}.get(s.provider, "Groq")
+        if s.provider == "gemini":
+            # Gemini's REST API uses generateContent, role/parts content, and a
+            # dedicated API-key header rather than OpenAI chat completions.
+            contents = []
+            system_instruction = None
+            for message in messages:
+                role = message.get("role")
+                content = message.get("content", "")
+                if role == "system":
+                    system_instruction = {"parts": [{"text": content}]}
+                elif role in ("user", "assistant"):
+                    gemini_role = "model" if role == "assistant" else "user"
+                    contents.append({"role": gemini_role, "parts": [{"text": content}]})
+            payload = {"contents": contents,
+                       "generationConfig": {"temperature": s.temperature,
+                                            "maxOutputTokens": s.max_output_tokens,
+                                            "responseMimeType": "application/json"}}
+            if system_instruction:
+                payload["systemInstruction"] = system_instruction
+            endpoint = f"{s.base_url}/models/{s.model}:generateContent"
+            headers = {"x-goog-api-key": s.api_key}
+        elif s.provider == "nvidia":
             # NIM documents the OpenAI chat shape but not Groq's reasoning controls
             # or strict-schema subset. Local validation and one repair retry hold
             # the action contract instead of assuming those parameters exist.
             payload = dict(model=s.model, temperature=s.temperature, max_tokens=s.max_output_tokens,
                            messages=messages)
+            endpoint = s.base_url + "/chat/completions"
+            headers = {"Authorization": "Bearer " + s.api_key}
         else:
             payload = dict(model=s.model, temperature=s.temperature, max_completion_tokens=s.max_output_tokens,
                            response_format={"type": "json_object"}, tool_choice="none", messages=messages)
@@ -127,10 +150,11 @@ class GroqProvider:
                 payload["response_format"] = STRICT_FORMAT
             if s.reasoning_effort != "default":
                 payload["reasoning_effort"] = s.reasoning_effort
+            endpoint = s.base_url + "/chat/completions"
+            headers = {"Authorization": "Bearer " + s.api_key}
         try:
             async with httpx.AsyncClient(transport=self.transport, timeout=s.timeout) as client:
-                response = await client.post(s.base_url + "/chat/completions", json=payload,
-                                             headers={"Authorization": "Bearer " + s.api_key})
+                response = await client.post(endpoint, json=payload, headers=headers)
         except httpx.TimeoutException:
             raise ProviderError(f"{name} request timed out.", retryable=True, category="timeout") from None
         except httpx.RequestError:
@@ -191,6 +215,28 @@ class GroqProvider:
                                 session_fatal=fatal)
         if not isinstance(data, dict):
             raise ProviderError(f"{name} returned an invalid response envelope.", retryable=True)
+        if s.provider == "gemini":
+            usage_meta = data.get("usageMetadata") if isinstance(data, dict) else None
+            usage_meta = usage_meta if isinstance(usage_meta, dict) else {}
+            usage = {"prompt_tokens": usage_meta.get("promptTokenCount"),
+                     "completion_tokens": usage_meta.get("candidatesTokenCount"),
+                     "total_tokens": usage_meta.get("totalTokenCount")}
+            finish = "unknown"
+            content = None
+            try:
+                candidate = data["candidates"][0]
+                finish = candidate.get("finishReason", "unknown")
+                parts = candidate["content"]["parts"]
+                content = "".join(part["text"] for part in parts if isinstance(part, dict) and isinstance(part.get("text"), str))
+            except (KeyError, IndexError, TypeError, AttributeError):
+                pass
+            if finish == "STOP":
+                finish = "stop"
+            elif finish == "MAX_TOKENS":
+                finish = "length"
+            elif finish not in (None, "unknown"):
+                finish = str(finish).lower()
+            return Reply(content, usage, finish)
         usage = data.get("usage")
         finish = "unknown"
         try:
