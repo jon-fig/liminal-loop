@@ -3,6 +3,7 @@ from functools import lru_cache
 from math import floor
 
 import pygame as pg
+from PIL import Image
 
 from .inspector import ACCENT, DIM, INK, PANEL, RULE, TABS, Inspector, display_name, wrapped
 from .terminal import TerminalPanel
@@ -20,7 +21,9 @@ class Viewer:
         self.small = pg.font.Font(None, 18)
         self.title = pg.font.Font(None, 32)
         self.inspector = Inspector(self.font, self.small)
-        self.atlas = pg.image.load(engine.map.atlas).convert_alpha()
+        with Image.open(engine.map.atlas) as image:
+            rgba = image.convert("RGBA")
+            self.atlas = pg.image.frombytes(rgba.tobytes(), rgba.size, "RGBA").convert_alpha()
         m = engine.map
         self.static = pg.Surface((m.width*m.size, m.height*m.size))
         self.static.fill(BG)

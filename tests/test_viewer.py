@@ -12,6 +12,17 @@ from liminal_loop.simulation.engine import Door, Engine
 
 @unittest.skipUnless(importlib.util.find_spec("pygame"), "Pygame is required for the viewer")
 class ViewerTest(unittest.TestCase):
+    def test_png_atlas_loads_with_transparency(self):
+        with patch.dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy"):
+            import pygame as pg
+            from liminal_loop.rendering.viewer import Viewer
+
+            pg.init()
+            self.addCleanup(pg.quit)
+            ui = Viewer(Engine())
+            self.assertEqual(ui.atlas.get_at((0, 0)).a, 255)
+            self.assertEqual(ui.atlas.get_at((0, 32)).a, 0)
+
     def test_remote_keyboard_failure_solve_both_exits_fade_and_fresh_restart(self):
         with patch.dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy"):
             import pygame as pg
