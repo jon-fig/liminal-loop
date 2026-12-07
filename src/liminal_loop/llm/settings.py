@@ -15,6 +15,7 @@ PROVIDERS = {
     "groq": dict(key="GROQ_API_KEY", base="https://api.groq.com/openai/v1", model="openai/gpt-oss-120b"),
     "nvidia": dict(key="NVIDIA_API_KEY", base="https://integrate.api.nvidia.com/v1",
                    model="meta/llama-3.3-70b-instruct"),
+    "gemini": dict(key="GEMINI_API_KEY", base="https://generativelanguage.googleapis.com/v1beta", model="gemini-3.8-flash"),
 }
 
 
@@ -49,7 +50,7 @@ class Settings:
             raise ValueError("CONTROLLER_MODE must be deterministic or llm.")
         provider = (env.get("LLM_PROVIDER", cls.provider) or "").strip().lower()
         if provider not in PROVIDERS:
-            raise ValueError("LLM_PROVIDER must be groq or nvidia.")
+            raise ValueError("LLM_PROVIDER must be groq, nvidia or gemini.")
         spec = PROVIDERS[provider]
         key = (env.get(spec["key"]) or "").strip()
         if not key:
