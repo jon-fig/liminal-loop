@@ -211,7 +211,8 @@ def run(engine):
             pg.draw.line(screen, (180, 80, 80), (0, int(fy)), (w, int(fy)), 1)
 
             screen.blit(title.render(f"{engine.scenario_name} - {engine.level_name}", True, TEXT), (10, 8))
-            status = (f"Mode: {mode}   Selected: {engine.agents[selected].name if selected in engine.agents else selected}   "
+            status = (f"Mode: {mode}   Participation: {getattr(engine, 'participation_mode', 'spectator')}   "
+                      f"Selected: {engine.agents[selected].name if selected in engine.agents else selected}   "
                       f"Tick: {engine.tick_count}   Exited: {len(engine.exited)}/{len(engine.agent_ids)}   "
                       f"Attempt: {engine.attempt_number}   Failed: {engine.failed_attempts}")
             screen.blit(small.render(status, True, DIM), (10, 36))

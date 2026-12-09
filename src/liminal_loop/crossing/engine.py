@@ -30,7 +30,15 @@ class Engine:
 
     def __init__(self, level: str = "first_steps", agents: Optional[List[str]] = None,
                  level_obj: Optional[Level] = None, presentation_delay: float = RESET_PRESENTATION_DELAY,
-                 level_id: Optional[str] = None, progression: bool = False, campaign: bool = False):
+                 level_id: Optional[str] = None, progression: bool = False, campaign: bool = False,
+                 participation: Optional[str] = None, participation_mode: Optional[str] = None,
+                 mode: Optional[str] = None, overseer: bool = False):
+        if participation is None:
+            participation = participation_mode
+        if participation is None:
+            participation = mode
+        if participation is None:
+            participation = "spectator"
         self.scenario_name = "The Crossing"
         if level_id is not None:
             level = level_id
@@ -41,23 +49,51 @@ class Engine:
         validate_level(self.level)
         self.level_id = self.level.id
         self.level_name = self.level.name
+        self.participation_mode = participation or "spectator"
+        if self.participation_mode not in ("spectator", "solo", "cooperative"):
+            raise ValueError("Unsupported participation mode")
         if agents is None:
-            agents = ["jay", "mark", "stan"]
+            if self.participation_mode == "solo":
+                agents = ["overseer"]
+            elif self.participation_mode == "cooperative":
+                agents = ["overseer", "jay", "mark", "stan"]
+            else:
+                agents = ["jay", "mark", "stan"]
+        if overseer and "overseer" not in agents:
+            agents = ["overseer"] + list(agents)
         self.agent_ids = list(agents)
+        # Overseer uses a distinct color/label.
+        if "overseer" in self.agent_ids and "overseer" not in AGENT_COLORS:
+            pass
         self.agents: Dict[str, AgentBody] = {}
         for aid in self.agent_ids:
-            body = AgentBody(
-                id=aid,
-                name=AGENT_NAMES.get(aid, aid.capitalize()),
-                color=AGENT_COLORS.get(aid, "#ffffff"),
-            )
+            if aid == "overseer":
+                body = AgentBody(id=aid, name="Overseer", color="#b7c6ff")
+            else:
+                body = AgentBody(
+                    id=aid,
+                    name=AGENT_NAMES.get(aid, aid.capitalize()),
+                    color=AGENT_COLORS.get(aid, "#ffffff"),
+                )
             self.agents[aid] = body
 
+        # Validate overseer spawn for levels/modes that require it.
+        if self.participation_mode in ("solo", "cooperative") and getattr(self.level, "overseer_spawn", None) is None:
+            raise ValueError("Level does not support Overseer spawn")
+
         self.selected_agent = self.agent_ids[0] if self.agent_ids else None
-        self.controllers = {aid: OfflineController() for aid in self.agent_ids}
+        autonomous_ids = [aid for aid in self.agent_ids if aid != "overseer"]
+        self.controllers = {aid: OfflineController() for aid in autonomous_ids}
         self.scheduler = CrossingScheduler(self)
-        for aid in self.agent_ids:
+        for aid in autonomous_ids:
             self.scheduler.set_controller(aid, self.controllers[aid])
+        # Human decision tracking.
+        self.human_decisions = 0
+        self.autonomous_decisions = 0
+        self.mechanism_events = []
+        self.mechanism_events_this_attempt = []
+        self.mechanism_state = {}
+        self._init_mechanisms()
         self.last_outcomes = {aid: None for aid in self.agent_ids}
         self.last_outcome = None
         self.tick_count = 0
@@ -92,7 +128,8 @@ class Engine:
         self._pending_completion_finalization = False
 
         # Persistent agent memory.
-        self.agent_memories: Dict[str, AgentMemory] = {aid: AgentMemory() for aid in self.agent_ids}
+        autonomous_ids = [aid for aid in self.agent_ids if aid != "overseer"]
+        self.agent_memories: Dict[str, AgentMemory] = {aid: AgentMemory() for aid in autonomous_ids}
         # Alias expected by some consumers.
         self.memory = self.agent_memories
 
@@ -105,7 +142,11 @@ class Engine:
 
         # Campaign / level progression state.
         self.progression_enabled = bool(progression or campaign)
-        self.campaign_levels = [l.id for l in list_levels()]
+        all_levels = [l.id for l in list_levels()]
+        if self.participation_mode == "cooperative":
+            self.campaign_levels = all_levels
+        else:
+            self.campaign_levels = [lid for lid in all_levels if lid != "common_ground"]
         try:
             self.campaign_index = self.campaign_levels.index(self.level_id)
         except ValueError:
@@ -116,11 +157,15 @@ class Engine:
         self.previous_level_summary = None
         self.level_completion_summary = None
         self._level_summary_finalized = False
+        self.human_decisions = 0
+        self.autonomous_decisions = 0
+        self.mechanism_events = []
+        self.mechanism_events_this_attempt = []
         self.decisions_this_level = 0
         self.ticks_this_level = 0
         self.failed_attempts_this_level = 0
         self.completed_attempts_this_level = 0
-        self.memory_archive = {aid: [] for aid in self.agent_ids}
+        self.memory_archive = {aid: [] for aid in self.agent_ids if aid != "overseer"}
         self.request_budget = None
         self.token_budget = None
         self._last_observation_by_agent = {}
@@ -166,7 +211,10 @@ class Engine:
         self.scheduler.reset()
         for aid in self.agent_ids:
             body = self.agents[aid]
-            spawn = self.level.spawns[aid]
+            if aid == "overseer":
+                spawn = getattr(self.level, "overseer_spawn", None) or self.level.spawns.get(aid)
+            else:
+                spawn = self.level.spawns[aid]
             reset_body(body, spawn)
             body.input_left = False
             body.input_right = False
@@ -174,8 +222,8 @@ class Engine:
             body.jump_requested = False
             self.inputs[aid] = {"left": False, "right": False, "jump": False}
         # Initial grounded support check.
-        from .physics import solids_list, on_ground
-        solids = solids_list(self.level)
+        from .physics import on_ground
+        solids = self._solids()
         for aid in self.agent_ids:
             body = self.agents[aid]
             if on_ground(body, solids):
@@ -183,6 +231,8 @@ class Engine:
                 body.vy = 0.0
                 body.last_grounded_position = (body.x, body.y)
         self.scheduler.index = 0
+        self._init_mechanisms()
+        self.mechanism_events_this_attempt = []
 
     def reset(self) -> None:
         """Restart the current attempt while retaining session memory."""
@@ -336,6 +386,11 @@ class Engine:
         if total_attempts == 0:
             total_attempts = self.attempt_number - 1 if self.attempt_number > 1 else 1
         summary = {
+            "participation_mode": self.participation_mode,
+            "required_participants": len(self.agent_ids),
+            "human_decisions": self.human_decisions,
+            "autonomous_decisions": self.autonomous_decisions,
+            "mechanism_activation_events": len(self.mechanism_events_this_attempt),
             "level": self.level_id,
             "level_id": self.level_id,
             "level_name": self.level_name,
@@ -461,6 +516,8 @@ class Engine:
             self.attempt_status = STATUS_IN_PROGRESS
             self._attempt_finalized = False
         self._pending_completion_finalization = False
+        self.mechanism_events_this_attempt = []
+        self._init_mechanisms()
         self.scheduler.index = 0
         return self.level
 
@@ -574,6 +631,123 @@ class Engine:
         return measure_prompt_size(observation, settings)
 
 
+    def _init_mechanisms(self) -> None:
+        level = self.level
+        self.mechanism_state = {
+            "pressure_plates": {m.get("id"): False for m in getattr(level, "pressure_plates", []) or []},
+            "doors": {m.get("id"): "closed" for m in getattr(level, "doors", []) or []},
+            "releases": {m.get("id"): False for m in getattr(level, "release_mechanisms", []) or []},
+            "latched": {m.get("id"): False for m in getattr(level, "doors", []) or []},
+        }
+
+    def _solids(self):
+        solids = [list(r) for r in self.level.solids]
+        for door in getattr(self.level, "doors", []) or []:
+            if not self._door_open(door.get("id")):
+                solids.append(list(door.get("rect")))
+        return solids
+
+    def _door_open(self, door_id):
+        if door_id is None:
+            return True
+        state = self.mechanism_state.get("doors", {}).get(door_id, "closed")
+        return state == "open"
+
+    def _mechanism_occupants(self, rect):
+        occ = []
+        for aid in self.agent_ids:
+            body = self.agents[aid]
+            if body.exited or body.out_of_bounds:
+                continue
+            bx, by, bw, bh = body.rect
+            rx, ry, rw, rh = rect
+            if bx < rx + rw and bx + bw > rx and by < ry + rh and by + bh > ry:
+                occ.append(aid)
+        return occ
+
+    def _update_mechanisms(self):
+        level = self.level
+        plates = getattr(level, "pressure_plates", []) or []
+        doors = getattr(level, "doors", []) or []
+        releases = getattr(level, "release_mechanisms", []) or []
+        # Pressure plates.
+        for plate in plates:
+            pid = plate.get("id")
+            rect = plate.get("rect")
+            occ = self._mechanism_occupants(rect)
+            active = len(occ) > 0
+            prev = self.mechanism_state["pressure_plates"].get(pid, False)
+            if active != prev:
+                self.mechanism_events.append({"type": "pressure_plate", "id": pid, "active": active, "occupants": occ})
+                self.mechanism_events_this_attempt.append(self.mechanism_events[-1])
+            self.mechanism_state["pressure_plates"][pid] = active
+            # store occupants
+            self.mechanism_state.setdefault("plate_occupants", {})[pid] = occ
+        # Release mechanisms.
+        for rel in releases:
+            rid = rel.get("id")
+            rect = rel.get("rect")
+            occ = self._mechanism_occupants(rect)
+            active = len(occ) > 0
+            prev = self.mechanism_state["releases"].get(rid, False)
+            if active and not prev:
+                self.mechanism_events.append({"type": "release", "id": rid, "activator": occ})
+                self.mechanism_events_this_attempt.append(self.mechanism_events[-1])
+                # latch controlled doors
+                for door in doors:
+                    if door.get("release") == rid:
+                        self.mechanism_state["latched"][door.get("id")] = True
+            self.mechanism_state["releases"][rid] = active or prev
+        # Doors.
+        for door in doors:
+            did = door.get("id")
+            plate_id = door.get("controlled_by")
+            plate_active = self.mechanism_state["pressure_plates"].get(plate_id, False) if plate_id else False
+            latched = self.mechanism_state["latched"].get(did, False)
+            new_state = "open" if (plate_active or latched) else "closed"
+            prev_state = self.mechanism_state["doors"].get(did, "closed")
+            if new_state != prev_state:
+                self.mechanism_events.append({"type": "door", "id": did, "state": new_state})
+                self.mechanism_events_this_attempt.append(self.mechanism_events[-1])
+            self.mechanism_state["doors"][did] = new_state
+
+    @property
+    def human_participant(self):
+        if self.participation_mode in ("solo", "cooperative"):
+            return "overseer"
+        return None
+
+    def submit_human_action(self, action):
+        sched = self.scheduler
+        if not getattr(sched, "waiting_for_human", False):
+            return False
+        aid = getattr(sched, "human_turn_agent", None) or self.human_participant
+        obs = None
+        try:
+            from .observation import build_observation
+            obs = build_observation(self, aid, sched.last_outcomes.get(aid))
+        except Exception:
+            obs = None
+        res = sched._validate_and_prepare(aid, action, obs) if obs is not None else None
+        if res is None:
+            return False
+        sched.waiting_for_human = False
+        sched.human_turn_agent = None
+        if res[0] == "rejected":
+            pass
+        if aid == "overseer":
+            self.human_decisions += 1
+        else:
+            self.autonomous_decisions += 1
+        return res
+
+    def pass_human_turn(self):
+        return self.submit_human_action({"action": "idle"})
+
+    def supported_participation_modes_for_level(self, level_id=None):
+        lvl = self.level if level_id is None else load_level(level_id)
+        return list(getattr(lvl, "supported_participation_modes", None) or getattr(lvl, "participation_modes", []) or [])
+
     def trigger_shared_reset(self, failed_agent: str, outcome: Any = None,
                              decision_number: Optional[int] = None,
                              reason: str = "out_of_bounds") -> bool:
@@ -635,11 +809,13 @@ class Engine:
                 "agents_reached_exit": fr.agents_reached_exit,
             }
             for aid in self.agent_ids:
+                if aid == "overseer":
+                    continue
                 mem = self.agent_memories.get(aid)
                 if mem is not None:
                     mem.shared_resets.append(shared_summary)
             failed_mem = self.agent_memories.get(failed_agent)
-            if failed_mem is not None:
+            if failed_mem is not None and failed_agent != "overseer":
                 failed_mem.significant_movements.append({
                     "type": "reset_triggered",
                     "attempt": fr.attempt_number,
@@ -786,7 +962,11 @@ class Engine:
                 st["jump"] = False
                 body.input_jump = False
 
-        step_all(list(self.agents.values()), self.level, dt)
+        step_all(list(self.agents.values()), self.level, dt, solids=self._solids())
+        try:
+            self._update_mechanisms()
+        except Exception:
+            pass
         self.tick_count += 1
         self.ticks_this_attempt += 1
         self.total_ticks += 1
@@ -894,9 +1074,9 @@ class Engine:
             status["most_recent_failure"] = self.last_failure_record.to_dict()
         status["memory"] = {
             aid: {
-                "recent_actions": len(self.agent_memories[aid].recent_actions),
-                "significant_movements": len(self.agent_memories[aid].significant_movements),
-                "shared_resets": len(self.agent_memories[aid].shared_resets),
+                "recent_actions": len(self.agent_memories.get(aid, AgentMemory()).recent_actions) if aid in self.agent_memories else 0,
+                "significant_movements": len(self.agent_memories.get(aid, AgentMemory()).significant_movements) if aid in self.agent_memories else 0,
+                "shared_resets": len(self.agent_memories.get(aid, AgentMemory()).shared_resets) if aid in self.agent_memories else 0,
             }
             for aid in self.agent_ids
         }
@@ -912,6 +1092,12 @@ class Engine:
         status["cumulative_ticks"] = self.total_ticks
         status["cumulative_failed_attempts"] = self.failed_attempts
         status["campaign_completed"] = self.campaign_completed
+        status["participation_mode"] = self.participation_mode
+        status["human_participant"] = self.human_participant
+        status["waiting_for_human"] = getattr(self.scheduler, "waiting_for_human", False)
+        status["human_turn"] = getattr(self.scheduler, "human_turn_agent", None)
+        status["mechanism_state"] = getattr(self, "mechanism_state", {})
+        status["mechanism_events"] = len(getattr(self, "mechanism_events_this_attempt", []))
         status["level_summaries"] = list(self.level_summaries)
         status["level_completion_summary"] = self.level_completion_summary
         status["current_level_summary"] = self.current_level_summary

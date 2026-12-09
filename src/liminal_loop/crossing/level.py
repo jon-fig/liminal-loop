@@ -27,6 +27,13 @@ class Level:
     start_terrain: List[Rect] = field(default_factory=list)
     destination_terrain: List[Rect] = field(default_factory=list)
     spawns: Dict[str, Tuple[float, float]] = field(default_factory=dict)
+    overseer_spawn: Optional[Tuple[float, float]] = None
+    pressure_plates: List[Dict[str, Any]] = field(default_factory=list)
+    doors: List[Dict[str, Any]] = field(default_factory=list)
+    release_mechanisms: List[Dict[str, Any]] = field(default_factory=list)
+    mechanisms: List[Dict[str, Any]] = field(default_factory=list)
+    supported_participation_modes: List[str] = field(default_factory=lambda: ["spectator", "solo", "cooperative"])
+    participation_modes: Optional[List[str]] = None
     exit_region: Rect = (0.0, 0.0, 0.0, 0.0)
     fall_boundary: float = 620.0
     pit_bounds: Tuple[float, float] = (0.0, 0.0)
@@ -47,6 +54,14 @@ class Level:
             self.progression = self.progression_order
         if self.progression_order is None and self.progression is not None:
             self.progression_order = self.progression
+        if self.participation_modes is None:
+            self.participation_modes = list(self.supported_participation_modes)
+        else:
+            self.supported_participation_modes = list(self.participation_modes)
+        if not self.mechanisms:
+            self.mechanisms = (list(self.pressure_plates) + list(self.doors)
+                              + list(self.release_mechanisms))
+        # Keep Overseer spawn separate; do not inject into spawns (preserves 3-agent spawns).
         if not self.description:
             self.description = self.name
 
@@ -78,6 +93,7 @@ FIRST_STEPS = Level(
         "mark": (64.0, GROUND_Y - AGENT_HEIGHT),
         "stan": (96.0, GROUND_Y - AGENT_HEIGHT),
     },
+    overseer_spawn=(128.0, GROUND_Y - AGENT_HEIGHT),
     exit_region=(784.0, GROUND_Y - AGENT_HEIGHT, 64.0, AGENT_HEIGHT),
     fall_boundary=620.0,
     pit_bounds=(START_END, DEST_START),
@@ -112,6 +128,7 @@ THE_ASCENT = Level(
         "mark": (64.0, ASCENT_GROUND_Y - AGENT_HEIGHT),
         "stan": (96.0, ASCENT_GROUND_Y - AGENT_HEIGHT),
     },
+    overseer_spawn=(128.0, ASCENT_GROUND_Y - AGENT_HEIGHT),
     exit_region=(800.0, 192.0 - AGENT_HEIGHT, 64.0, AGENT_HEIGHT),
     fall_boundary=620.0,
     pit_bounds=(ASCENT_START_END, ASCENT_DEST_START),
@@ -153,6 +170,7 @@ THE_DETUR = Level(
         "mark": (64.0, GROUND_Y - AGENT_HEIGHT),
         "stan": (96.0, GROUND_Y - AGENT_HEIGHT),
     },
+    overseer_spawn=(128.0, GROUND_Y - AGENT_HEIGHT),
     exit_region=(760.0, GROUND_Y - AGENT_HEIGHT, 64.0, AGENT_HEIGHT),
     fall_boundary=620.0,
     pit_bounds=(START_END, DETOUR_DEST_START),
@@ -184,6 +202,28 @@ def validate_level(level: Level) -> None:
     for agent in ("jay", "mark", "stan"):
         if agent not in level.spawns:
             raise ValueError(f"Level missing required participant spawn: {agent}")
+    if level.overseer_spawn is not None:
+        pos = level.overseer_spawn
+        if not isinstance(pos, (tuple, list)) or len(pos) != 2:
+            raise ValueError("Invalid overseer spawn")
+        x, y = pos
+        if not (0 <= x <= level.world_width - AGENT_WIDTH and 0 <= y <= level.world_height - AGENT_HEIGHT):
+            raise ValueError("Invalid overseer spawn")
+        body_rect = (float(x), float(y), float(AGENT_WIDTH), float(AGENT_HEIGHT))
+        for rect in level.solids:
+            if _rects_overlap(body_rect, rect):
+                raise ValueError("Overseer spawn embedded in solid terrain")
+    if "overseer" in level.spawns:
+        pos = level.spawns["overseer"]
+        if not isinstance(pos, (tuple, list)) or len(pos) != 2:
+            raise ValueError("Invalid spawn for overseer")
+        x, y = pos
+        if not (0 <= x <= level.world_width - AGENT_WIDTH and 0 <= y <= level.world_height - AGENT_HEIGHT):
+            raise ValueError("Invalid spawn for overseer")
+        body_rect = (float(x), float(y), float(AGENT_WIDTH), float(AGENT_HEIGHT))
+        for rect in level.solids:
+            if _rects_overlap(body_rect, rect):
+                raise ValueError("Spawn for overseer embedded in solid terrain")
     for agent, pos in level.spawns.items():
         if not isinstance(pos, (tuple, list)) or len(pos) != 2:
             raise ValueError(f"Invalid spawn for {agent}")
@@ -194,6 +234,11 @@ def validate_level(level: Level) -> None:
         for rect in level.solids:
             if _rects_overlap(body_rect, rect):
                 raise ValueError(f"Spawn for {agent} embedded in solid terrain")
+    for mech_list in (level.pressure_plates, level.doors, level.release_mechanisms):
+        for mech in mech_list:
+            rect = mech.get("rect") if isinstance(mech, dict) else None
+            if rect is not None and not _valid_rect(rect, level.world_width, level.world_height):
+                raise ValueError("Invalid mechanism rectangle")
     if level.fall_boundary <= 0 or level.fall_boundary >= level.world_height:
         raise ValueError("Fall boundary must be within world")
     for rect in list(level.solids) + list(level.platforms) + list(level.start_terrain) + list(level.destination_terrain):
@@ -291,3 +336,43 @@ THE_DETUR_LEVEL = THE_DETUR
 
 # Compatibility alias expected by some tests/docs.
 THE_DETUR = THE_DETUR
+
+
+# Common Ground: cooperative mechanism level.
+COMMON_GROUND_GROUND_Y = 480.0
+COMMON_GROUND = Level(
+    id="common_ground",
+    name="Common Ground",
+    description="Cooperative level with a pressure plate, door and release mechanism.",
+    world_width=WORLD_WIDTH,
+    world_height=WORLD_HEIGHT,
+    solids=[
+        (0.0, COMMON_GROUND_GROUND_Y, WORLD_WIDTH, TERRAIN_H),
+    ],
+    platforms=[],
+    start_terrain=[(0.0, COMMON_GROUND_GROUND_Y, WORLD_WIDTH, TERRAIN_H)],
+    destination_terrain=[(760.0, COMMON_GROUND_GROUND_Y, 200.0, TERRAIN_H)],
+    spawns={
+        "jay": (32.0, COMMON_GROUND_GROUND_Y - AGENT_HEIGHT),
+        "mark": (64.0, COMMON_GROUND_GROUND_Y - AGENT_HEIGHT),
+        "stan": (96.0, COMMON_GROUND_GROUND_Y - AGENT_HEIGHT),
+    },
+    overseer_spawn=(128.0, COMMON_GROUND_GROUND_Y - AGENT_HEIGHT),
+    exit_region=(800.0, COMMON_GROUND_GROUND_Y - AGENT_HEIGHT, 64.0, AGENT_HEIGHT),
+    fall_boundary=620.0,
+    pit_bounds=(0.0, WORLD_WIDTH),
+    progression=4,
+    progression_order=4,
+    pressure_plates=[{"id": "common_ground_plate", "rect": (200.0, COMMON_GROUND_GROUND_Y - 16.0, 40.0, 16.0)}],
+    doors=[{"id": "common_ground_door", "rect": (420.0, 320.0, 24.0, 160.0),
+            "controlled_by": "common_ground_plate", "release": "common_ground_release"}],
+    release_mechanisms=[{"id": "common_ground_release", "rect": (620.0, COMMON_GROUND_GROUND_Y - 16.0, 40.0, 16.0),
+                         "controls": "common_ground_door"}],
+    supported_participation_modes=["spectator", "cooperative"],
+)
+
+
+# Register Common Ground after definition.
+LEVEL_REGISTRY["common_ground"] = COMMON_GROUND
+LEVELS = LEVEL_REGISTRY
+_validate_registry()

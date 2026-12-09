@@ -16,6 +16,8 @@ def main():
     parser.add_argument("--offline", action="store_true", help="force offline controllers for The Crossing")
     parser.add_argument("--progression", action="store_true", help="enable sequential level progression")
     parser.add_argument("--campaign", action="store_true", help="enable sequential level progression")
+    parser.add_argument("--participation", choices=["spectator", "solo", "cooperative"], default="spectator",
+                        help="participation mode for The Crossing")
     args = parser.parse_args()
     if args.headless is not None and args.headless < 0:
         parser.error("decision count must be nonnegative")
@@ -23,7 +25,8 @@ def main():
     if args.scenario == "crossing":
         from .crossing.engine import Engine as CrossingEngine
         level_id = args.level or "first_steps"
-        engine = CrossingEngine(level=level_id, progression=(args.progression or args.campaign))
+        engine = CrossingEngine(level=level_id, progression=(args.progression or args.campaign),
+                               participation=args.participation)
         use_llm = False
         settings = None
         if not args.offline and args.controller != "offline":
@@ -47,6 +50,8 @@ def main():
                     engine.scheduler.set_controller(aid, c)
             except ValueError as exc:
                 parser.error(str(exc))
+        if args.headless is not None and args.participation in ("solo", "cooperative"):
+            parser.error("interactive human-controlled headless modes are not supported; use spectator mode or a scripted controller")
         try:
             if args.headless is not None:
                 limit = args.headless if args.headless > 0 else 1000

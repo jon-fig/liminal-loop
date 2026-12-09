@@ -11,10 +11,24 @@ from .observation import build_observation
 class CrossingScheduler:
     def __init__(self, engine, controller_factory=None):
         self.engine = engine
-        self.order = ["jay", "mark", "stan"]
-        self.order = [a for a in self.order if a in engine.agents]
+        mode = getattr(engine, "participation_mode", "spectator")
+        if mode == "solo":
+            self.order = [a for a in ["overseer"] if a in engine.agents]
+        elif mode == "cooperative":
+            self.order = [a for a in ["overseer", "jay", "mark", "stan"] if a in engine.agents]
+        else:
+            self.order = [a for a in ["jay", "mark", "stan"] if a in engine.agents]
+        self.human_participant = getattr(engine, "human_participant", None)
+        self.waiting_for_human = False
+        self.human_turn_agent = None
+        self.human_action = None
         self.controller_factory = controller_factory or (lambda aid: None)
-        self.controllers = {aid: self.controller_factory(aid) for aid in engine.agents}
+        self.controllers = {}
+        for aid in engine.agents:
+            if aid == "overseer":
+                self.controllers[aid] = None
+            else:
+                self.controllers[aid] = self.controller_factory(aid)
         if hasattr(engine, "controllers"):
             for aid, c in engine.controllers.items():
                 self.controllers[aid] = c
@@ -38,6 +52,8 @@ class CrossingScheduler:
         self.pending_agent = None
         self.pending_observation = None
         self.discard = False
+        self.waiting_for_human = False
+        self.human_turn_agent = None
         self.pending_attempt = None
         self.pending_level = None
         self.pending_invalidated = False
@@ -82,6 +98,12 @@ class CrossingScheduler:
                 self.pending.cancel()
             except Exception:
                 pass
+
+    def submit_human_action(self, action):
+        return self.engine.submit_human_action(action)
+
+    def pass_human_turn(self):
+        return self.engine.pass_human_turn()
 
     def start(self):
         self.running = True
@@ -153,6 +175,10 @@ class CrossingScheduler:
         self.engine.decisions_this_attempt += 1
         self.engine.decisions_this_level += 1
         self.decision_count += 1
+        if aid == "overseer":
+            self.engine.human_decisions += 1
+        else:
+            self.engine.autonomous_decisions += 1
         if getattr(self.engine, "_pending_completion_finalization", False):
             self.engine._pending_completion_finalization = False
             self.engine._finalize_attempt("completed")
@@ -324,6 +350,10 @@ class CrossingScheduler:
                 return None
             self.index = idx
             controller = self.controllers.get(aid)
+            if aid == self.human_participant and not (controller is not None and getattr(controller, "scripted", False)):
+                self.waiting_for_human = True
+                self.human_turn_agent = aid
+                return None
             if controller is None:
                 from .controller import OfflineController
                 controller = OfflineController()
@@ -427,6 +457,10 @@ class CrossingScheduler:
             return None
         self.index = idx
         controller = self.controllers.get(aid)
+        if aid == self.human_participant and not (controller is not None and getattr(controller, "scripted", False)):
+            self.waiting_for_human = True
+            self.human_turn_agent = aid
+            return None
         if controller is None:
             from .controller import OfflineController
             controller = OfflineController()

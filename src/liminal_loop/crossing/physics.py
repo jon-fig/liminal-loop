@@ -177,10 +177,11 @@ def step_body(body: AgentBody, level: Level, dt: float, solids: List[Rect] | Non
         body.active = False
 
 
-def step_all(bodies: List[AgentBody], level: Level, dt: float | None = None) -> None:
+def step_all(bodies: List[AgentBody], level: Level, dt: float | None = None, solids=None) -> None:
     if dt is None:
         dt = 1.0 / 60.0
-    solids = solids_list(level)
+    if solids is None:
+        solids = solids_list(level)
     for body in bodies:
         step_body(body, level, dt, solids)
 

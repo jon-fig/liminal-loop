@@ -216,3 +216,39 @@ liminal-loop --scenario crossing --level the_detour --offline --headless 200
 ```
 
 LLM mode requires explicit configuration or `--controller llm`.
+
+## Round 6: Playable Overseer and human-agent cooperation
+
+### Participation modes
+- `spectator` (default): Jay, Mark and Stan participate physically; Overseer observes/communicates.
+- `solo`: Overseer is the only physical participant; conventional keyboard platforming; no LLM requests.
+- `cooperative`: Overseer plus Jay, Mark and Stan; turn-based intentional movement; shared reset on any fall.
+
+### Launch commands
+```sh
+liminal-loop --scenario crossing --participation spectator --offline
+liminal-loop --scenario crossing --participation solo --level first_steps
+liminal-loop --scenario crossing --participation cooperative --level common_ground --offline
+liminal-loop --scenario crossing --participation cooperative --level common_ground --controller llm
+```
+
+### Solo controls
+- Left/Right or A/D: movement.
+- Space/Up/W: jump.
+- R: restart attempt; Shift+R: new session.
+- Pause/resume and single-step remain available.
+
+### Cooperative controls
+- Overseer waits for input during their turn.
+- Movement vocabulary: walk, jump, idle.
+- Action selection HUD and distance adjustment before submission.
+- Pass turn with idle.
+
+### Common Ground
+- Fourth level with pressure plate, door and release mechanism.
+- Pressure plate opens door while occupied; release latches door open.
+- All four participants must reach the exit.
+
+### Shared resets
+- Overseer included in shared resets and failure attribution.
+- Mechanism state resets between attempts.

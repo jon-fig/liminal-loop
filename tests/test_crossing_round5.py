@@ -27,10 +27,10 @@ def _offline_engine(level="first_steps", progression=False):
 
 def test_level_registry_unique_and_ordered():
     ids = level_ids()
-    assert len(ids) == 3
+    assert len(ids) == 4
     assert len(ids) == len(set(ids))
-    assert [l.id for l in list_levels()] == ["first_steps", "the_ascent", "the_detour"]
-    assert set(LEVEL_REGISTRY) == {"first_steps", "the_ascent", "the_detour"}
+    assert [l.id for l in list_levels()] == ["first_steps", "the_ascent", "the_detour", "common_ground"]
+    assert set(LEVEL_REGISTRY) == {"first_steps", "the_ascent", "the_detour", "common_ground"}
 
 
 def test_level_validation_rejects_embedded_spawn():

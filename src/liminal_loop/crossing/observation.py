@@ -35,6 +35,20 @@ def build_observation(engine, agent_id, last_outcome=None):
             "exited": other.exited,
             "out_of_bounds": other.out_of_bounds,
         }
+    participation_mode = getattr(engine, "participation_mode", "spectator")
+    # Human-aware observations: include physical Overseer if present.
+    overseer_info = None
+    if "overseer" in getattr(engine, "agents", {}) and "overseer" != agent_id:
+        ob = engine.agents["overseer"]
+        overseer_info = {
+            "identity": "overseer",
+            "human_controlled": True,
+            "position": [ob.x, ob.y],
+            "velocity": [ob.vx, ob.vy],
+            "grounded": ob.grounded,
+            "exited": ob.exited,
+            "out_of_bounds": ob.out_of_bounds,
+        }
     obs = {
         "agent": agent_id,
         "name": body.name,
@@ -43,6 +57,8 @@ def build_observation(engine, agent_id, last_outcome=None):
         "grounded": body.grounded,
         "level": level.id,
         "level_name": level.name,
+        "participation_mode": participation_mode,
+        "human_controlled_overseer": overseer_info is not None,
         "coordinate_system": "pixels; origin top-left; x increases right; y increases down",
         "body": {"width": body.width, "height": body.height},
         "limits": {
@@ -63,7 +79,41 @@ def build_observation(engine, agent_id, last_outcome=None):
         "exit_region": list(level.exit_region),
         "fall_boundary": level.fall_boundary,
         "agents": others,
+        "overseer": overseer_info,
     }
+    # Mechanism info (only for levels with mechanisms).
+    level_mechs = getattr(level, "pressure_plates", []) or getattr(level, "doors", []) or getattr(level, "release_mechanisms", [])
+    if level_mechs:
+        plates = []
+        for p in getattr(level, "pressure_plates", []) or []:
+            pid = p.get("id")
+            plates.append({
+                "id": pid,
+                "rect": list(p.get("rect")),
+                "active": engine.mechanism_state.get("pressure_plates", {}).get(pid, False),
+                "occupants": engine.mechanism_state.get("plate_occupants", {}).get(pid, []),
+            })
+        doors = []
+        for d in getattr(level, "doors", []) or []:
+            did = d.get("id")
+            doors.append({
+                "id": did,
+                "rect": list(d.get("rect")),
+                "state": engine.mechanism_state.get("doors", {}).get(did, "closed"),
+            })
+        releases = []
+        for r in getattr(level, "release_mechanisms", []) or []:
+            rid = r.get("id")
+            releases.append({
+                "id": rid,
+                "rect": list(r.get("rect")),
+                "active": engine.mechanism_state.get("releases", {}).get(rid, False),
+            })
+        obs["mechanisms"] = {
+            "pressure_plates": plates,
+            "doors": doors,
+            "release_mechanisms": releases,
+        }
     obs["attempt"] = getattr(engine, "attempt_number", 1)
     obs["attempt_number"] = getattr(engine, "attempt_number", 1)
     obs["attempt_decisions"] = getattr(engine, "decisions_this_attempt", 0)
