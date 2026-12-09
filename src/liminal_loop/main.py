@@ -6,8 +6,8 @@ from .simulation.engine import Engine
 
 def main():
     parser = argparse.ArgumentParser(description="Liminal Loop")
-    parser.add_argument("--scenario", choices=["registry", "crossing"], default="registry",
-                        help="scenario to run (default: registry)")
+    parser.add_argument("--scenario", choices=["registry", "crossing", "horizontal-loop"], default=None,
+                        help="scenario to run (default: graphical menu, or registry in --headless)")
     parser.add_argument("--level", default=None, help="Crossing level id (default first_steps)")
     parser.add_argument("--headless", type=int, metavar="DECISIONS",
                         help="execute N sequential decisions/ticks and emit JSON")
@@ -22,7 +22,26 @@ def main():
     if args.headless is not None and args.headless < 0:
         parser.error("decision count must be nonnegative")
 
-    if args.scenario == "crossing":
+    scenario = args.scenario
+    if scenario is None and args.headless is not None:
+        scenario = "registry"
+    elif scenario is None:
+        from .menu import run_menu
+        selection = run_menu()
+        if selection is None:
+            return
+        selected_name, hl_cfg = selection
+        if selected_name == "registry":
+            scenario = "registry"
+        else:
+            scenario = "horizontal-loop"
+            args.level = hl_cfg.level
+            args.participation = hl_cfg.participation
+            args.progression = (hl_cfg.progression == "campaign")
+            args.controller = hl_cfg.controller
+            args.offline = (hl_cfg.controller == "offline")
+
+    if scenario in ("crossing", "horizontal-loop"):
         from .crossing.engine import Engine as CrossingEngine
         level_id = args.level or "first_steps"
         engine = CrossingEngine(level=level_id, progression=(args.progression or args.campaign),
@@ -72,7 +91,7 @@ def main():
     except ValueError as exc:
         parser.error(str(exc))
     engine = Engine(active_agents=settings.active_agents)
-    if settings.mode == "llm":
+    if settings.mode == "llm" and not args.offline and args.controller != "offline":
         from .llm.controller import groq_controllers
         engine.controllers.update(groq_controllers(settings, engine.roster))
     try:

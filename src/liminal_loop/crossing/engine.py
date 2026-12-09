@@ -706,6 +706,9 @@ class Engine:
             latched = self.mechanism_state["latched"].get(did, False)
             new_state = "open" if (plate_active or latched) else "closed"
             prev_state = self.mechanism_state["doors"].get(did, "closed")
+            if new_state == "closed" and prev_state == "open":
+                if self._mechanism_occupants(door.get("rect")):
+                    new_state = "open"
             if new_state != prev_state:
                 self.mechanism_events.append({"type": "door", "id": did, "state": new_state})
                 self.mechanism_events_this_attempt.append(self.mechanism_events[-1])

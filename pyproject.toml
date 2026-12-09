@@ -17,7 +17,7 @@ dev = ["pytest>=7"]
 liminal-loop = "liminal_loop.main:main"
 
 [tool.setuptools.package-data]
-liminal_loop = ["assets/maps/*.tmj", "assets/tilesets/*", "config/*.json"]
+liminal_loop = ["assets/maps/*.tmj", "assets/tilesets/*", "assets/sprites/*.json", "assets/sprites/*/*.png", "config/*.json"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

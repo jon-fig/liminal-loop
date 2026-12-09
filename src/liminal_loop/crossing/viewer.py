@@ -1,29 +1,46 @@
-"""Pygame side-view renderer for The Crossing."""
+"""Pygame side-view renderer for Horizontal Loop."""
 
 import pygame as pg
 
+from .animation import AnimationState, SpriteBank
 from .constants import VIEWPORT_HEIGHT, VIEWPORT_WIDTH
 
 
-BG = (23, 36, 37)
-TERRAIN = (90, 105, 96)
-START_TERRAIN = (70, 95, 80)
-PLATFORM = (120, 135, 118)
-DEST_TERRAIN = (95, 110, 90)
-EXIT_COLOR = (240, 195, 106)
-TEXT = (230, 235, 230)
-DIM = (150, 160, 150)
+BG = (22, 26, 32)
+BG_GRID = (30, 35, 43)
+TERRAIN = (68, 76, 86)
+TERRAIN_EDGE = (104, 114, 128)
+START_TERRAIN = (58, 70, 82)
+PLATFORM = (82, 92, 104)
+DEST_TERRAIN = (64, 78, 74)
+EXIT_COLOR = (224, 184, 96)
+TEXT = (230, 234, 240)
+DIM = (150, 158, 170)
+
+CHAR_ACCENTS = {
+    "overseer": (220, 95, 95),
+    "jay": (120, 175, 225),
+    "mark": (205, 165, 105),
+    "stan": (135, 200, 155),
+    "system": (180, 180, 195),
+}
 
 
 def run(engine):
     pg.init()
     try:
         screen = pg.display.set_mode((VIEWPORT_WIDTH, VIEWPORT_HEIGHT), pg.RESIZABLE)
-        pg.display.set_caption(f"Liminal Loop | {engine.scenario_name} | {engine.level_name}")
+        pg.display.set_caption(f"Liminal Loop | Horizontal Loop | {engine.level_name}")
         clock = pg.time.Clock()
         font = pg.font.Font(None, 20)
         small = pg.font.Font(None, 16)
         title = pg.font.Font(None, 28)
+
+        sprite_bank = SpriteBank()
+        ax_off, ay_off = sprite_bank.anchor_offset()
+        anim_states = {aid: AnimationState() for aid in engine.agent_ids}
+        last_attempt = engine.attempt_number
+        last_level_id = engine.level.id
 
         scheduler = engine.scheduler
         mode = "manual"  # manual or auto
@@ -172,8 +189,26 @@ def run(engine):
 
             screen.fill(BG)
 
+            # Sync animation states on attempt or level reset.
+            if engine.attempt_number != last_attempt or engine.level.id != last_level_id:
+                anim_states = {aid: AnimationState() for aid in engine.agent_ids}
+                last_attempt = engine.attempt_number
+                last_level_id = engine.level.id
+            for aid in engine.agent_ids:
+                if aid not in anim_states:
+                    anim_states[aid] = AnimationState()
+
             def to_screen(rx, ry):
                 return int(rx - cam_x), int(ry - cam_y)
+
+            # Subtle institutional background grid.
+            grid_step = 64
+            first_gx = int(cam_x // grid_step) * grid_step
+            for gx in range(first_gx, int(cam_x + w) + grid_step, grid_step):
+                sx, _ = to_screen(gx, 0)
+                pg.draw.line(screen, BG_GRID, (sx, 0), (sx, h), 1)
+            for gy in range(0, h, grid_step):
+                pg.draw.line(screen, BG_GRID, (0, gy), (w, gy), 1)
 
             start_set = set(tuple(r) for r in level.start_terrain)
             dest_set = set(tuple(r) for r in level.destination_terrain)
@@ -189,10 +224,40 @@ def run(engine):
                 elif tuple(rect) in platform_set:
                     color = PLATFORM
                 pg.draw.rect(screen, color, (sx, sy, int(rw), int(rh)))
-                pg.draw.rect(screen, (60, 70, 62), (sx, sy, int(rw), int(rh)), 1)
+                pg.draw.line(screen, TERRAIN_EDGE, (sx, sy), (sx + int(rw) - 1, sy), 2)
+                pg.draw.rect(screen, (45, 52, 60), (sx, sy, int(rw), int(rh)), 1)
+
+            # Cooperative mechanisms: pressure plates, release switches, doors.
+            for plate in getattr(level, "pressure_plates", []) or []:
+                px, py, pw, ph = plate["rect"]
+                sx, sy = to_screen(px, py)
+                active = engine.mechanism_state.get("pressure_plates", {}).get(plate.get("id"), False)
+                p_col = (95, 195, 130) if active else (150, 120, 75)
+                pad_h = max(4, int(ph) // 2) if active else int(ph)
+                pg.draw.rect(screen, p_col, (sx, sy + int(ph) - pad_h, int(pw), pad_h))
+                pg.draw.rect(screen, (210, 215, 220), (sx, sy + int(ph) - pad_h, int(pw), pad_h), 1)
+
+            for rel in getattr(level, "release_mechanisms", []) or []:
+                rx, ry, rw, rh = rel["rect"]
+                sx, sy = to_screen(rx, ry)
+                active = engine.mechanism_state.get("releases", {}).get(rel.get("id"), False)
+                r_col = (95, 185, 220) if active else (180, 95, 95)
+                pg.draw.rect(screen, r_col, (sx, sy, int(rw), int(rh)))
+                pg.draw.rect(screen, (220, 225, 230), (sx, sy, int(rw), int(rh)), 1)
+
+            for door in getattr(level, "doors", []) or []:
+                dx, dy, dw, dh = door["rect"]
+                sx, sy = to_screen(dx, dy)
+                is_open = engine.mechanism_state.get("doors", {}).get(door.get("id"), "closed") == "open"
+                if is_open:
+                    pg.draw.rect(screen, (85, 150, 115), (sx, sy, int(dw), int(dh)), 1)
+                else:
+                    pg.draw.rect(screen, (140, 72, 72), (sx, sy, int(dw), int(dh)))
+                    pg.draw.rect(screen, (205, 125, 125), (sx, sy, int(dw), int(dh)), 2)
 
             ex, ey, ew, eh = level.exit_region
             sx, sy = to_screen(ex, ey)
+            pg.draw.rect(screen, (48, 56, 48), (sx, sy, int(ew), int(eh)))
             pg.draw.rect(screen, EXIT_COLOR, (sx, sy, int(ew), int(eh)), 2)
 
             for aid in engine.agent_ids:
@@ -200,17 +265,32 @@ def run(engine):
                 if body.exited:
                     continue
                 bx, by = to_screen(body.x, body.y)
-                color = pg.Color(body.color)
-                pg.draw.rect(screen, color, (bx, by, int(body.width), int(body.height)))
-                if aid == selected:
-                    pg.draw.rect(screen, (255, 255, 255), (bx - 2, by - 2, int(body.width) + 4, int(body.height) + 4), 2)
-                label = small.render(body.name, True, TEXT)
-                screen.blit(label, (bx, by - 16))
+                anim = anim_states[aid]
+                frame_name = anim.update(dt, body.vx, body.vy, body.grounded)
+                surf = sprite_bank.get_surface(aid, frame_name, anim.facing)
+                if surf is not None:
+                    draw_x = int(bx + body.width / 2 - ax_off)
+                    draw_y = int(by + body.height - ay_off)
+                    screen.blit(surf, (draw_x, draw_y))
+                else:
+                    color = pg.Color(body.color)
+                    pg.draw.rect(screen, color, (bx, by, int(body.width), int(body.height)))
+
+                if show_diag or show_geometry:
+                    pg.draw.rect(screen, (255, 220, 90), (bx, by, int(body.width), int(body.height)), 1)
+
+                if aid == scheduler.active_agent or aid == selected:
+                    accent = CHAR_ACCENTS.get(aid, (255, 255, 255))
+                    pg.draw.polygon(screen, accent, [(bx + int(body.width // 2), by - 6),
+                                                     (bx + int(body.width // 2) - 4, by - 12),
+                                                     (bx + int(body.width // 2) + 4, by - 12)])
+                label = small.render(body.name, True, CHAR_ACCENTS.get(aid, TEXT))
+                screen.blit(label, (bx + int(body.width // 2) - label.get_width() // 2, by - 26))
 
             fy = level.fall_boundary - cam_y
             pg.draw.line(screen, (180, 80, 80), (0, int(fy)), (w, int(fy)), 1)
 
-            screen.blit(title.render(f"{engine.scenario_name} - {engine.level_name}", True, TEXT), (10, 8))
+            screen.blit(title.render(f"Horizontal Loop - {engine.level_name}", True, TEXT), (10, 8))
             status = (f"Mode: {mode}   Participation: {getattr(engine, 'participation_mode', 'spectator')}   "
                       f"Selected: {engine.agents[selected].name if selected in engine.agents else selected}   "
                       f"Tick: {engine.tick_count}   Exited: {len(engine.exited)}/{len(engine.agent_ids)}   "
@@ -256,16 +336,22 @@ def run(engine):
                 screen.blit(small.render(tstat, True, DIM), (10, 148))
             except Exception:
                 pass
-            # Conversation feed.
+            # Conversation feed with character accents.
             conv_y = 164
             msgs = list(engine.conversation)[-5:]
             for i, m in enumerate(msgs):
-                sender = m.get("sender", "?")
-                text = m.get("text", m.get("content", ""))
+                sender = str(m.get("sender", "?"))
+                text = str(m.get("text", m.get("content", "")))
                 line = f"{sender}: {text}"
-                if len(line) > 80:
-                    line = line[:77] + "..."
-                screen.blit(small.render(line, True, DIM), (10, conv_y + i * 14))
+                if len(line) > 84:
+                    line = line[:81] + "..."
+                msg_color = CHAR_ACCENTS.get(sender.lower(), DIM)
+                screen.blit(small.render(line, True, msg_color), (10, conv_y + i * 15))
+            if getattr(scheduler, "waiting_for_human", False):
+                turn_banner = small.render(
+                    "OVERSEER TURN: Enter action or press Space/N to pass/step", True, CHAR_ACCENTS["overseer"]
+                )
+                screen.blit(turn_banner, (10, h - 58))
             if text_mode:
                 prompt = small.render(f"Overseer> {text_input}", True, TEXT)
                 screen.blit(prompt, (10, h - 40))

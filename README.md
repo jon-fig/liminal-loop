@@ -32,26 +32,34 @@ python -m pytest -q
 - [Map authoring](docs/map-authoring.md): editing the office in Tiled and rebuilding its starter assets.
 - [Development and verification](docs/development.md): tests, limitations, and diagnostic behavior.
 
-## The Crossing
+## Horizontal Loop (formerly The Crossing)
 
-The Crossing is a separate side-view platforming scenario. Run it with:
+Horizontal Loop is the side-view platforming scenario. Launching `liminal-loop` without `--scenario` opens the graphical scenario selection menu (Registry Annex, Horizontal Loop, Exit) and the Horizontal Loop configuration menu (Participation mode: `spectator` / `solo` / `cooperative`, Level, Progression: `single` / `campaign`, and Autonomous controller: `offline` / `llm`).
 
-```sh
-liminal-loop --scenario crossing
-```
-
-Headless (physics ticks):
+Direct CLI launch (bypasses the menu):
 
 ```sh
-liminal-loop --scenario crossing --headless 100
+liminal-loop --scenario horizontal-loop
+liminal-loop --scenario crossing   # compatibility alias
 ```
 
-Controls (developer testing mode):
+Headless execution (defaults to Registry Annex when `--scenario` is omitted):
 
-- `1`/`2`/`3` or `Tab`: select Jay/Mark/Stan.
-- Left/Right arrows or `A`/`D`: move selected agent.
-- `Space`, `Up`, or `W`: jump.
-- `R`: reset the level.
+```sh
+liminal-loop --scenario horizontal-loop --headless 100 --offline
+liminal-loop --headless 100
+```
+
+Controls:
+
+- `M`: toggle manual/auto mode.
+- `Space`: pause/resume (auto) or jump (manual).
+- `N`: single step.
+- `Arrows` / `A`/`D`: move selected participant (manual).
+- `Up` / `W`: jump (manual).
+- `R` / `Shift+R`: restart attempt / new session.
+- `I`: toggle developer diagnostics and geometry overlays.
+- `T`: enter Overseer text message.
 - `Esc`: quit.
 
-Registry Annex remains the default scenario (`liminal-loop`).
+Character sprites are stored as 64×64 RGBA PNGs in `src/liminal_loop/assets/sprites/` with `manifest.json`, generated from externally generated artwork supplied by the project owner via `tools/process_sprites.py` (Pillow). Animation states (`idle`, `walk`, `jump`, `fall`, `land`) are driven by participant physics without modifying deterministic simulation behavior.
