@@ -157,3 +157,62 @@ Offline default remains:
 ```sh
 liminal-loop --scenario crossing --headless 100
 ```
+
+## Round 5: Level progression and developer diagnostics
+
+### Level registry
+
+Levels are data-driven entries in `crossing/level.py`:
+
+- `first_steps`
+- `the_ascent`
+- `the_detour`
+
+Each level defines world dimensions, terrain, platforms, spawns, exit region, fall boundary, and progression order. Validate with `validate_level()`.
+
+### Level selection
+
+```sh
+liminal-loop --scenario crossing --level first_steps
+liminal-loop --scenario crossing --level the_ascent
+liminal-loop --scenario crossing --level the_detour
+```
+
+First Steps is the default. In the viewer, `[` and `]` cycle levels; `P` advances progression when enabled.
+
+### Progression
+
+```sh
+liminal-loop --scenario crossing --progression --headless 1000
+liminal-loop --scenario crossing --campaign --headless 1000
+```
+
+Headless progression auto-advances after completion; graphical progression waits for `P`.
+
+### Memory policy
+
+Attempt resets preserve session memory. Level changes archive geometry-specific movement memories under `memory_archive` and clear current personal action/movement/reset memories. Campaign statistics and inference usage remain cumulative.
+
+### Developer inspector and geometry debug
+
+- `I`: toggle diagnostics/inspector panel.
+- `G`: toggle geometry debug overlays (collision boxes, platforms, exit, fall boundary).
+
+Inspector exposes agent state, controller mode, request/token diagnostics, and memory counts.
+
+### Prompt diagnostics
+
+`Engine.prompt_size_report()` reports system, observation, memory, communication, total characters, and estimated tokens.
+
+### Completion summaries
+
+On completion, `level_completion_summary` contains attempts, failures, decisions, ticks, simulated time, participant status, provider requests/tokens/latency, and controller mode.
+
+### Headless examples
+
+```sh
+liminal-loop --scenario crossing --level the_ascent --controller offline --headless 200
+liminal-loop --scenario crossing --level the_detour --offline --headless 200
+```
+
+LLM mode requires explicit configuration or `--controller llm`.

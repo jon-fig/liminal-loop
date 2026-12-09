@@ -31,8 +31,11 @@ def run(engine):
         accumulator = 0.0
         running = True
         show_diag = False
+        show_inspector = False
+        show_geometry = False
         text_input = ""
         text_mode = False
+        inspector_agent = engine.selected_agent
         while running:
             dt = clock.tick(60) / 1000.0
             for ev in pg.event.get():
@@ -46,6 +49,7 @@ def run(engine):
                         if idx < len(engine.agent_ids):
                             engine.select_agent(engine.agent_ids[idx])
                             selected = engine.selected_agent
+                            inspector_agent = selected
                     elif ev.key == pg.K_TAB:
                         ids = engine.agent_ids
                         i = ids.index(selected) if selected in ids else 0
@@ -82,6 +86,28 @@ def run(engine):
                         mode = "manual"
                     elif ev.key == pg.K_i:
                         show_diag = not show_diag
+                        show_inspector = show_diag
+                    elif ev.key == pg.K_g:
+                        show_geometry = not show_geometry
+                    elif ev.key == pg.K_p:
+                        if engine.completed and getattr(engine, "progression_enabled", False):
+                            engine.advance_level()
+                            scheduler.reset()
+                            mode = "manual"
+                    elif ev.key == pg.K_LEFTBRACKET:
+                        ids = [l.id for l in __import__("liminal_loop.crossing.level", fromlist=["list_levels"]).list_levels()]
+                        if ids:
+                            idx = ids.index(engine.level_id) if engine.level_id in ids else 0
+                            engine.change_level(ids[(idx - 1) % len(ids)])
+                            scheduler.reset()
+                            mode = "manual"
+                    elif ev.key == pg.K_RIGHTBRACKET:
+                        ids = [l.id for l in __import__("liminal_loop.crossing.level", fromlist=["list_levels"]).list_levels()]
+                        if ids:
+                            idx = ids.index(engine.level_id) if engine.level_id in ids else 0
+                            engine.change_level(ids[(idx + 1) % len(ids)])
+                            scheduler.reset()
+                            mode = "manual"
                     elif ev.key == pg.K_t:
                         text_mode = not text_mode
                         text_input = ""
@@ -266,6 +292,46 @@ def run(engine):
                     lines.append(f"attempt {a.get('attempt')}: {a.get('status')} dec={a.get('decisions')} ticks={a.get('ticks')}")
                 for i, line in enumerate(lines):
                     screen.blit(small.render(line, True, DIM), (10, panel_y + i * 14))
+
+            # Geometry debug overlays.
+            if show_geometry:
+                for aid in engine.agent_ids:
+                    body = engine.agents[aid]
+                    if body.exited:
+                        continue
+                    bx, by = to_screen(body.x, body.y)
+                    pg.draw.rect(screen, (255, 0, 255), (bx, by, int(body.width), int(body.height)), 1)
+                    coord = small.render(f"{aid} ({body.x:.0f},{body.y:.0f})", True, (255, 0, 255))
+                    screen.blit(coord, (bx, by - 28))
+                for i, rect in enumerate(level.platforms):
+                    x, y, rw, rh = rect
+                    sx, sy = to_screen(x, y)
+                    pg.draw.rect(screen, (0, 255, 255), (sx, sy, int(rw), int(rh)), 1)
+                    pid = small.render(f"P{i} [{x:.0f},{y:.0f} {rw:.0f}x{rh:.0f}]", True, (0, 255, 255))
+                    screen.blit(pid, (sx, sy - 14))
+                ex, ey, ew, eh = level.exit_region
+                sx, sy = to_screen(ex, ey)
+                pg.draw.rect(screen, (255, 255, 0), (sx, sy, int(ew), int(eh)), 1)
+                fy = level.fall_boundary - cam_y
+                pg.draw.line(screen, (255, 0, 0), (0, int(fy)), (w, int(fy)), 2)
+
+            # Developer inspector panel.
+            if show_inspector:
+                info = engine.inspect_agent(inspector_agent)
+                px = w - 320
+                py = 8
+                panel_lines = [f"Inspector: {inspector_agent}"]
+                panel_lines.append(f"mode={info.get('controller_mode')} provider={info.get('provider')} model={info.get('model')}")
+                panel_lines.append(f"pos={info.get('position')} vel={info.get('velocity')} grounded={info.get('grounded')}")
+                panel_lines.append(f"exited={info.get('exited')} oob={info.get('out_of_bounds')}")
+                panel_lines.append(f"req={info.get('request_count')} ok={info.get('successful_requests')} fail={info.get('failed_requests')} retry={info.get('retry_count')}")
+                panel_lines.append(f"tokens in/out/total={info.get('input_tokens')}/{info.get('output_tokens')}/{info.get('total_tokens')}")
+                panel_lines.append(f"latency={info.get('latest_latency')} pending={info.get('pending')}")
+                if info.get("latest_error"):
+                    panel_lines.append(f"error={str(info.get('latest_error'))[:40]}")
+                panel_lines.append(f"recent_actions={len(info.get('recent_personal_actions', []))} sig={len(info.get('significant_movements', []))} resets={len(info.get('shared_resets', []))}")
+                for i, line in enumerate(panel_lines):
+                    screen.blit(small.render(line, True, TEXT), (px, py + i * 14))
 
             pg.display.flip()
 

@@ -139,19 +139,62 @@ def build_system_prompt_text(identity=None, settings=None):
     return build_system_prompt(identity, settings)
 
 
+class SharedBudget:
+    """Session-wide request/token budget shared across controllers."""
+
+    def __init__(self, max_requests=None, max_tokens=None, request_budget=None, token_budget=None):
+        self.max_requests = max_requests if max_requests is not None else request_budget
+        self.max_tokens = max_tokens if max_tokens is not None else token_budget
+        self.request_budget = self.max_requests
+        self.token_budget = self.max_tokens
+        self._controllers = []
+
+    def register(self, controller):
+        if controller not in self._controllers:
+            self._controllers.append(controller)
+
+    def controllers(self):
+        return list(self._controllers)
+
+    def total_requests(self):
+        total = 0
+        for c in self._controllers:
+            d = getattr(c, "stats", None)
+            if d is not None:
+                total += int(getattr(d, "requests", 0) or 0)
+        return total
+
+    def total_tokens(self):
+        total = 0
+        for c in self._controllers:
+            d = getattr(c, "stats", None)
+            if d is not None:
+                total += int(getattr(d, "total_tokens", 0) or 0)
+        return total
+
+    def _sync(self):
+        self.request_budget = self.max_requests
+        self.token_budget = self.max_tokens
+
+
 class CrossingLLMController:
     def __init__(self, settings: Settings, provider: Provider = None, gate: RequestGate = None,
-                 identities: Optional[dict] = None, **kwargs):
+                 identities: Optional[dict] = None, budget: SharedBudget = None,
+                 shared_budget: SharedBudget = None, request_budget=None, token_budget=None,
+                 max_requests=None, max_tokens=None, **kwargs):
         self.settings = settings
         self.provider = provider if provider is not None else GroqProvider(settings)
         self.gate = gate if gate is not None else RequestGate(settings.min_interval)
         self.identities = identities if identities is not None else DEFAULT_IDENTITIES
         self.stats = Diagnostics()
-        self.max_requests = None
-        self.max_tokens = None
-        self.request_budget = None
-        self.token_budget = None
+        self._budget = shared_budget or budget or SharedBudget(
+            max_requests=max_requests, max_tokens=max_tokens,
+            request_budget=request_budget, token_budget=token_budget)
         self.reset_diagnostics()
+        try:
+            self._budget.register(self)
+        except Exception:
+            pass
 
     # Alias constructor params.
     @classmethod
@@ -160,6 +203,50 @@ class CrossingLLMController:
 
     def reset_diagnostics(self):
         self.stats = Diagnostics()
+
+    @property
+    def budget(self):
+        return self._budget
+
+    @budget.setter
+    def budget(self, value):
+        self._budget = value if value is not None else SharedBudget()
+
+    @property
+    def max_requests(self):
+        return self._budget.max_requests
+
+    @max_requests.setter
+    def max_requests(self, value):
+        self._budget.max_requests = value
+        self._budget.request_budget = value
+
+    @property
+    def max_tokens(self):
+        return self._budget.max_tokens
+
+    @max_tokens.setter
+    def max_tokens(self, value):
+        self._budget.max_tokens = value
+        self._budget.token_budget = value
+
+    @property
+    def request_budget(self):
+        return self._budget.request_budget
+
+    @request_budget.setter
+    def request_budget(self, value):
+        self._budget.request_budget = value
+        self._budget.max_requests = value
+
+    @property
+    def token_budget(self):
+        return self._budget.token_budget
+
+    @token_budget.setter
+    def token_budget(self, value):
+        self._budget.token_budget = value
+        self._budget.max_tokens = value
 
     def diagnostics(self):
         d = self.stats
@@ -183,10 +270,10 @@ class CrossingLLMController:
         try:
             while True:
                 limit = self.max_requests if self.max_requests is not None else self.request_budget
-                if limit is not None and d.requests >= limit:
+                if limit is not None and self._budget.total_requests() >= limit:
                     raise DecisionError("Request budget exhausted.")
                 tlimit = self.max_tokens if self.max_tokens is not None else self.token_budget
-                if tlimit is not None and d.total_tokens >= tlimit:
+                if tlimit is not None and self._budget.total_tokens() >= tlimit:
                     raise DecisionError("Token budget exhausted.")
                 d.state = "Waiting for request interval" if attempt == 0 else "Waiting to retry"
                 await self.gate.wait()
@@ -219,7 +306,7 @@ class CrossingLLMController:
                     d.cancelled += 1
                     record.update(status="cancelled", category="cancellation")
                     raise
-                except (DecisionError, TimeoutError) as exc:
+                except (DecisionError, TimeoutError, ValueError) as exc:
                     d.failed += 1
                     if isinstance(exc, TimeoutError):
                         exc = ProviderError(f"{s.provider} request timed out.", retryable=True, category="timeout")
@@ -287,11 +374,17 @@ class CrossingLLMController:
 
 
 # Factory functions.
-def crossing_llm_controllers(settings, agents, provider=None, gate=None, identities=None):
+def crossing_llm_controllers(settings, agents, provider=None, gate=None, identities=None,
+                               request_budget=None, token_budget=None, budget=None,
+                               shared_budget=None, max_requests=None, max_tokens=None):
     transport = provider if provider is not None else GroqProvider(settings)
     g = gate if gate is not None else RequestGate(settings.min_interval)
     idents = identities if identities is not None else DEFAULT_IDENTITIES
-    return {a: CrossingLLMController(settings, transport, g, idents) for a in agents}
+    shared = shared_budget or budget or SharedBudget(
+        max_requests=max_requests if max_requests is not None else request_budget,
+        max_tokens=max_tokens if max_tokens is not None else token_budget,
+        request_budget=request_budget, token_budget=token_budget)
+    return {a: CrossingLLMController(settings, transport, g, idents, shared_budget=shared) for a in agents}
 
 
 # Aliases.
@@ -328,3 +421,57 @@ except Exception:
     CROSSING_SYSTEM_PROMPT = ""
 SYSTEM_PROMPT = CROSSING_SYSTEM_PROMPT
 PROMPT = CROSSING_SYSTEM_PROMPT
+
+
+def measure_prompt_size(observation=None, settings=None, secret="", **kwargs):
+    if settings is None:
+        settings = Settings()
+    if observation is None:
+        observation = kwargs.get("obs", {}) or {}
+    messages = build_messages(observation, settings, secret)
+    system = messages[0]["content"] if messages else ""
+    user = messages[1]["content"] if len(messages) > 1 else ""
+    try:
+        import json
+        parsed = json.loads(user)
+    except Exception:
+        parsed = {}
+    # Separate memory and communication character counts.
+    memory_obj = parsed.get("memory", parsed.get("recent_personal_actions"))
+    comm_keys = ("recent_messages", "communication", "messages", "conversation")
+    comm_obj = None
+    for k in comm_keys:
+        if k in parsed:
+            comm_obj = parsed.get(k)
+            break
+    # Observation without memory/communication.
+    obs_copy = dict(parsed)
+    for k in ("memory", "recent_personal_actions", "significant_movements", "recent_shared_resets",
+              "recent_messages", "communication", "messages", "conversation"):
+        obs_copy.pop(k, None)
+    memory_chars = len(json.dumps(memory_obj, ensure_ascii=False)) if memory_obj is not None else 0
+    comm_chars = len(json.dumps(comm_obj, ensure_ascii=False)) if comm_obj is not None else 0
+    obs_chars = len(json.dumps(obs_copy, ensure_ascii=False)) if obs_copy else 0
+    total_chars = sum(len(m.get("content", "")) for m in messages)
+    return {
+        "system_prompt_characters": len(system),
+        "system_prompt_chars": len(system),
+        "observation_characters": obs_chars,
+        "observation_chars": obs_chars,
+        "memory_characters": memory_chars,
+        "memory_chars": memory_chars,
+        "communication_characters": comm_chars,
+        "communication_chars": comm_chars,
+        "total_request_characters": total_chars,
+        "total_characters": total_chars,
+        "estimated_tokens": total_chars // 4,
+        "estimated_token_count": total_chars // 4,
+    }
+
+
+# Aliases.
+measure_prompt_sizes = measure_prompt_size
+prompt_size_diagnostics = measure_prompt_size
+prompt_size_report = measure_prompt_size
+diagnose_prompt_sizes = measure_prompt_size
+measure_request_size = measure_prompt_size

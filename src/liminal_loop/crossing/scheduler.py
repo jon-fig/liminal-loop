@@ -38,8 +38,19 @@ class CrossingScheduler:
         self.pending_agent = None
         self.pending_observation = None
         self.discard = False
+        self.pending_attempt = None
+        self.pending_level = None
+        self.pending_invalidated = False
+        self._sync_stats()
         self.loop = None
         self.error = None
+        self.last_observations = {}
+        self.last_requested_actions = {}
+        self.last_accepted_actions = {}
+        self.pending_attempt = None
+        self.pending_level = None
+        self.pending_decision_count = None
+        self.pending_invalidated = False
 
     def set_controller(self, agent_id, controller):
         if self.pending is not None and self.pending_agent == agent_id:
@@ -66,6 +77,7 @@ class CrossingScheduler:
     def cancel_pending(self):
         if self.pending is not None:
             self.discard = True
+            self.pending_invalidated = True
             try:
                 self.pending.cancel()
             except Exception:
@@ -112,7 +124,7 @@ class CrossingScheduler:
         self.discard = False
 
     def _sync_stats(self):
-        self.decision_count = self.engine.total_decisions
+        self.decision_count = getattr(self.engine, "total_decisions", 0)
 
     def _record(self, aid, outcome):
         self.last_outcome = outcome
@@ -139,7 +151,11 @@ class CrossingScheduler:
                     pass
         self.engine.total_decisions += 1
         self.engine.decisions_this_attempt += 1
+        self.engine.decisions_this_level += 1
         self.decision_count += 1
+        if getattr(self.engine, "_pending_completion_finalization", False):
+            self.engine._pending_completion_finalization = False
+            self.engine._finalize_attempt("completed")
 
     def _reset_for_new_attempt(self):
         self.active_executor = None
@@ -162,6 +178,8 @@ class CrossingScheduler:
         )
 
     def _validate_and_prepare(self, aid, action, obs):
+        self.last_observations[aid] = obs
+        self.last_requested_actions[aid] = action
         ok, normalized, reason = validate_action(action, aid, self.engine)
         if not ok:
             outcome = self._make_rejected_outcome(aid, action, reason)
@@ -184,6 +202,7 @@ class CrossingScheduler:
                                        kind="speech")
             except Exception:
                 pass
+        self.last_accepted_actions[aid] = normalized
         self.current_action = normalized
         executor = ActionExecutor(self.engine, aid, normalized)
         self.active_executor = executor
@@ -195,6 +214,11 @@ class CrossingScheduler:
         self.pending_observation = obs
         self.pending_agent = aid
         self.pending = loop.create_task(awaitable)
+        self.pending_attempt = getattr(self.engine, "attempt_number", None)
+        self.pending_level = getattr(self.engine, "level_id", None)
+        self.pending_decision_count = getattr(self.engine, "total_decisions", None)
+        self.pending_invalidated = False
+        self.last_observations[aid] = obs
 
     def _poll(self, block=False):
         if self.pending is None:
@@ -213,6 +237,10 @@ class CrossingScheduler:
         self.pending_agent = None
         obs = self.pending_observation
         self.pending_observation = None
+        # Stale response detection after attempt/session/level resets.
+        stale = self.pending_invalidated or self.pending_attempt != getattr(self.engine, "attempt_number", None) or self.pending_level != getattr(self.engine, "level_id", None)
+        if stale:
+            self.discard = True
         if self.discard or task.cancelled():
             if not task.cancelled():
                 try:
@@ -220,9 +248,13 @@ class CrossingScheduler:
                 except Exception:
                     pass
             self.discard = False
+            self.pending_invalidated = False
+            self.pending_attempt = None
+            self.pending_level = None
             return ("cancelled", agent, None)
         try:
             action = task.result()
+            self.last_requested_actions[agent] = action
         except Exception as exc:
             from .actions import DecisionError as DE
             from ..llm.provider import DecisionError as PDE
@@ -236,6 +268,10 @@ class CrossingScheduler:
 
     def step_decision(self):
         """Blocking: execute one full agent decision; return (agent, outcome) or None."""
+        if self._budget_exhausted():
+            self.engine.termination_reason = "request_budget_exhausted"
+            self.pause()
+            return None
         while True:
             if self.engine.failed or self.engine.completed:
                 if self.engine.completed and not self.completed:
@@ -293,6 +329,7 @@ class CrossingScheduler:
                 controller = OfflineController()
                 self.controllers[aid] = controller
             obs = build_observation(self.engine, aid, self.last_outcomes.get(aid))
+            self.last_observations[aid] = obs
             try:
                 action_or_await = controller.decide(obs)
             except Exception as exc:
@@ -313,6 +350,10 @@ class CrossingScheduler:
 
     def update(self, dt):
         """Incremental update for graphical mode."""
+        if self._budget_exhausted():
+            self.engine.termination_reason = "request_budget_exhausted"
+            self.pause()
+            return None
         if self.paused and not self.single_step:
             return None
         if self.engine.failed or self.engine.completed:
@@ -427,18 +468,76 @@ class CrossingScheduler:
                 self.pause()
         return out
 
-    def run_headless(self, max_decisions=1000, max_attempts=100):
+    def _budget_exhausted(self):
+        req_budget = getattr(self.engine, "request_budget", None)
+        tok_budget = getattr(self.engine, "token_budget", None)
+        if req_budget is None and tok_budget is None:
+            # Check shared controller budgets too.
+            controllers = getattr(self, "controllers", {}) or {}
+            for c in controllers.values():
+                if getattr(c, "max_requests", None) is not None or getattr(c, "request_budget", None) is not None:
+                    req_budget = getattr(c, "max_requests", None)
+                    if req_budget is None:
+                        req_budget = getattr(c, "request_budget", None)
+                    break
+        agg_req = 0
+        agg_tok = 0
+        controllers = getattr(self, "controllers", {}) or {}
+        for c in controllers.values():
+            d = c.diagnostics() if hasattr(c, "diagnostics") else {}
+            agg_req += int(d.get("requests", 0) or 0)
+            agg_tok += int(d.get("total_tokens", 0) or 0)
+        if req_budget is not None and agg_req >= req_budget:
+            return True
+        if tok_budget is not None and agg_tok >= tok_budget:
+            return True
+        # Controller-level shared budgets.
+        for c in controllers.values():
+            limit = getattr(c, "max_requests", None)
+            if limit is None:
+                limit = getattr(c, "request_budget", None)
+            if limit is not None and agg_req >= limit:
+                return True
+            tlimit = getattr(c, "max_tokens", None)
+            if tlimit is None:
+                tlimit = getattr(c, "token_budget", None)
+            if tlimit is not None and agg_tok >= tlimit:
+                return True
+        return False
+
+    def run_headless(self, max_decisions=1000, max_attempts=100, progression=False, auto_advance=None,
+                     max_ticks=None):
         results = []
         self.engine.headless = True
+        if progression:
+            self.engine.progression_enabled = True
+        if auto_advance is None:
+            auto_advance = bool(progression)
         while True:
+            if self._budget_exhausted():
+                self.engine.termination_reason = "request_budget_exhausted"
+                break
+            if self.engine.campaign_completed:
+                break
             if self.engine.completed:
+                if progression and auto_advance:
+                    advanced = self.engine.advance_level()
+                    if advanced:
+                        continue
+                    # final level completed
+                    break
                 break
             if self.engine.total_decisions >= max_decisions:
                 self.engine.termination_reason = "decision_limit_reached"
                 break
-            if self.engine.attempt_number > max_attempts:
-                self.engine.termination_reason = "max_attempts_reached"
+            if max_ticks is not None and self.engine.total_ticks >= max_ticks:
+                self.engine.termination_reason = "tick_limit_reached"
                 break
+            if self.engine.attempt_number > max_attempts and not self.engine.completed:
+                # max_attempts is per campaign? keep global guard
+                if self.engine.attempt_number > max_attempts:
+                    self.engine.termination_reason = "max_attempts_reached"
+                    break
             if self.error:
                 self.engine.termination_reason = "controller_error"
                 break
@@ -448,12 +547,21 @@ class CrossingScheduler:
                     self.engine.reset_pending = False
                     self.engine.reset_timer = 0.0
                     continue
+                if self.error:
+                    self.engine.termination_reason = "controller_error"
+                    break
                 break
             results.append(r)
-        if self.engine.completed:
-            if self.engine.termination_reason is None:
-                self.engine.termination_reason = "completed"
+        if self.engine.completed and self.engine.termination_reason is None:
+            self.engine.termination_reason = "completed"
+        if getattr(self.engine, "campaign_completed", False):
+            self.engine.termination_reason = "campaign_completed"
         if self.engine.termination_reason is None:
             self.engine.termination_reason = "no_progress"
         self.engine.scheduler = self
         return results
+
+    def run_campaign(self, max_decisions=1000, max_attempts=100, auto_advance=True, **kwargs):
+        self.engine.progression_enabled = True
+        return self.run_headless(max_decisions=max_decisions, max_attempts=max_attempts,
+                                 progression=True, auto_advance=auto_advance, **kwargs)

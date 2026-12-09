@@ -8,21 +8,37 @@ def main():
     parser = argparse.ArgumentParser(description="Liminal Loop")
     parser.add_argument("--scenario", choices=["registry", "crossing"], default="registry",
                         help="scenario to run (default: registry)")
+    parser.add_argument("--level", default=None, help="Crossing level id (default first_steps)")
     parser.add_argument("--headless", type=int, metavar="DECISIONS",
                         help="execute N sequential decisions/ticks and emit JSON")
+    parser.add_argument("--controller", choices=["auto", "offline", "llm"], default="auto",
+                        help="controller mode for The Crossing")
+    parser.add_argument("--offline", action="store_true", help="force offline controllers for The Crossing")
+    parser.add_argument("--progression", action="store_true", help="enable sequential level progression")
+    parser.add_argument("--campaign", action="store_true", help="enable sequential level progression")
     args = parser.parse_args()
     if args.headless is not None and args.headless < 0:
         parser.error("decision count must be nonnegative")
 
     if args.scenario == "crossing":
         from .crossing.engine import Engine as CrossingEngine
-        engine = CrossingEngine()
-        try:
-            settings = Settings.load()
-        except ValueError as exc:
-            # Crossing can run offline without provider config.
-            settings = None
-        if settings is not None and settings.mode == "llm":
+        level_id = args.level or "first_steps"
+        engine = CrossingEngine(level=level_id, progression=(args.progression or args.campaign))
+        use_llm = False
+        settings = None
+        if not args.offline and args.controller != "offline":
+            try:
+                settings = Settings.load()
+            except ValueError:
+                settings = None
+            if args.controller == "llm":
+                try:
+                    settings = Settings.load()
+                except ValueError as exc:
+                    parser.error(str(exc))
+            if settings is not None and (args.controller in ("auto", "llm")) and settings.mode == "llm":
+                use_llm = True
+        if use_llm:
             try:
                 from .crossing.llm_controller import crossing_llm_controllers
                 controllers = crossing_llm_controllers(settings, engine.agent_ids)
@@ -33,9 +49,9 @@ def main():
                 parser.error(str(exc))
         try:
             if args.headless is not None:
-                # Run autonomous decisions until limit/completion/failure.
                 limit = args.headless if args.headless > 0 else 1000
-                engine.scheduler.run_headless(max_decisions=limit)
+                engine.scheduler.run_headless(max_decisions=limit,
+                                            progression=(args.progression or args.campaign))
                 st = engine.status()
                 st["termination_reason"] = engine.termination_reason
                 print(json.dumps(st))

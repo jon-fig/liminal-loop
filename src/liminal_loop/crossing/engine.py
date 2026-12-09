@@ -8,7 +8,7 @@ from .constants import (AGENT_COLORS, AGENT_NAMES, RESET_PRESENTATION_DELAY,
                         COMMUNICATION_HISTORY_LIMIT, MAX_MESSAGE_LENGTH,
                         MAX_SPEECH_LENGTH)
 from .controller import OfflineController
-from .level import Level, load_level, validate_level
+from .level import Level, load_level, validate_level, list_levels
 from .memory import (
     AgentMemory,
     FailureRecord,
@@ -29,8 +29,11 @@ class Engine:
     """Crossing scenario engine (side-view platforming)."""
 
     def __init__(self, level: str = "first_steps", agents: Optional[List[str]] = None,
-                 level_obj: Optional[Level] = None, presentation_delay: float = RESET_PRESENTATION_DELAY):
+                 level_obj: Optional[Level] = None, presentation_delay: float = RESET_PRESENTATION_DELAY,
+                 level_id: Optional[str] = None, progression: bool = False, campaign: bool = False):
         self.scenario_name = "The Crossing"
+        if level_id is not None:
+            level = level_id
         if level_obj is not None:
             self.level = level_obj
         else:
@@ -38,7 +41,6 @@ class Engine:
         validate_level(self.level)
         self.level_id = self.level.id
         self.level_name = self.level.name
-
         if agents is None:
             agents = ["jay", "mark", "stan"]
         self.agent_ids = list(agents)
@@ -86,6 +88,8 @@ class Engine:
         self.failure_records: List[FailureRecord] = []
         self.last_failure_record: Optional[FailureRecord] = None
         self._attempt_finalized = False
+        self._pending_completion_finalization = False
+        self._pending_completion_finalization = False
 
         # Persistent agent memory.
         self.agent_memories: Dict[str, AgentMemory] = {aid: AgentMemory() for aid in self.agent_ids}
@@ -98,6 +102,28 @@ class Engine:
         self.communication = self.conversation
         self.communication_limit = COMMUNICATION_HISTORY_LIMIT
         self.max_message_length = MAX_MESSAGE_LENGTH
+
+        # Campaign / level progression state.
+        self.progression_enabled = bool(progression or campaign)
+        self.campaign_levels = [l.id for l in list_levels()]
+        try:
+            self.campaign_index = self.campaign_levels.index(self.level_id)
+        except ValueError:
+            self.campaign_index = 0
+        self.campaign_completed = False
+        self.level_summaries = []
+        self.current_level_summary = None
+        self.previous_level_summary = None
+        self.level_completion_summary = None
+        self._level_summary_finalized = False
+        self.decisions_this_level = 0
+        self.ticks_this_level = 0
+        self.failed_attempts_this_level = 0
+        self.completed_attempts_this_level = 0
+        self.memory_archive = {aid: [] for aid in self.agent_ids}
+        self.request_budget = None
+        self.token_budget = None
+        self._last_observation_by_agent = {}
 
         self._restore_physical(initial=True)
 
@@ -175,6 +201,7 @@ class Engine:
         self.attempt_number += 1
         self.attempt_status = STATUS_IN_PROGRESS
         self._attempt_finalized = False
+        self._pending_completion_finalization = False
         self.reset_pending = False
         self.reset_timer = 0.0
         try:
@@ -200,6 +227,17 @@ class Engine:
         self.memory = self.agent_memories
         self.attempt_history = []
         self.failure_records = []
+        self.level_summaries = []
+        self.current_level_summary = None
+        self.previous_level_summary = None
+        self.level_completion_summary = None
+        self._level_summary_finalized = False
+        self.campaign_completed = False
+        self.decisions_this_level = 0
+        self.ticks_this_level = 0
+        self.failed_attempts_this_level = 0
+        self.completed_attempts_this_level = 0
+
         try:
             self.conversation.clear()
         except Exception:
@@ -214,6 +252,7 @@ class Engine:
         self.termination_reason = None
         self.attempt_number = 1
         self._attempt_finalized = False
+        self._pending_completion_finalization = False
         self.attempt_status = STATUS_IN_PROGRESS
         self._restore_physical()
         self.scheduler.reset()
@@ -249,9 +288,291 @@ class Engine:
             self.attempt_history.pop(0)
         if status == STATUS_FAILED:
             self.failed_attempts += 1
+            self.failed_attempts_this_level += 1
         elif status == STATUS_COMPLETED:
             self.completed_attempts += 1
+            self.completed_attempts_this_level += 1
         self.attempt_status = status
+        # Generate level completion summary on completion.
+        if status == STATUS_COMPLETED and not self._level_summary_finalized:
+            self._finalize_level_completion()
+
+    def _llm_aggregate(self):
+        controllers = getattr(self.scheduler, "controllers", {}) or {}
+        reqs = succ = failed = retries = 0
+        inp = out = total = 0
+        latencies = []
+        per_agent = {}
+        for aid, c in controllers.items():
+            d = c.diagnostics() if hasattr(c, "diagnostics") else {}
+            per_agent[aid] = d
+            reqs += int(d.get("requests", 0) or 0)
+            succ += int(d.get("successful", 0) or 0)
+            failed += int(d.get("failed", 0) or 0)
+            inp += int(d.get("input_tokens", 0) or 0)
+            out += int(d.get("output_tokens", 0) or 0)
+            total += int(d.get("total_tokens", 0) or 0)
+            if d.get("latency") is not None:
+                latencies.append(d.get("latency"))
+        mode = "llm" if any("LLM" in type(c).__name__ or "CrossingLLM" in type(c).__name__ for c in controllers.values()) else "offline"
+        return {
+            "requests": reqs,
+            "successful": succ,
+            "failed": failed,
+            "input_tokens": (inp if reqs > 0 else None),
+            "output_tokens": (out if reqs > 0 else None),
+            "total_tokens": (total if reqs > 0 else None),
+            "average_latency": (sum(latencies) / len(latencies) if latencies else None),
+            "controller_mode": mode,
+            "per_agent": per_agent,
+        }
+
+    def _finalize_level_completion(self):
+        if self._level_summary_finalized:
+            return
+        self._level_summary_finalized = True
+        agg = self._llm_aggregate()
+        total_attempts = self.failed_attempts_this_level + self.completed_attempts_this_level
+        if total_attempts == 0:
+            total_attempts = self.attempt_number - 1 if self.attempt_number > 1 else 1
+        summary = {
+            "level": self.level_id,
+            "level_id": self.level_id,
+            "level_name": self.level_name,
+            "name": self.level_name,
+            "total_attempts": total_attempts,
+            "failed_attempts": self.failed_attempts_this_level,
+            "total_decisions": self.decisions_this_level,
+            "current_level_decisions": self.decisions_this_level,
+            "physics_ticks": self.ticks_this_level,
+            "simulated_elapsed_seconds": self.ticks_this_level / 60.0,
+            "simulated_time_seconds": self.ticks_this_level / 60.0,
+            "completion_status": {aid: (aid in self.exited or getattr(self.agents[aid], "exited", False)) for aid in self.agent_ids},
+            "agents_exited": sorted(self.exited),
+            "provider_request_count": agg["requests"],
+            "requests": agg["requests"],
+            "input_tokens": agg["input_tokens"],
+            "output_tokens": agg["output_tokens"],
+            "total_tokens": agg["total_tokens"],
+            "reported_tokens": agg["total_tokens"],
+            "average_request_latency": agg["average_latency"],
+            "controller_mode": agg["controller_mode"],
+        }
+        if self.progression_enabled:
+            summary["campaign"] = {
+                "levels_completed": len(self.level_summaries) + 1,
+                "total_decisions": self.total_decisions,
+                "total_ticks": self.total_ticks,
+                "failed_attempts": self.failed_attempts,
+                "completed_levels": [s.get("level") for s in self.level_summaries] + [self.level_id],
+            }
+        self.current_level_summary = summary
+        self.level_completion_summary = summary
+        self.level_summaries.append(summary)
+        self.previous_level_summary = summary
+
+    def change_level(self, level_id, reset_attempt=True, archive_memory=True, cancel_pending=True,
+                    invalidate_pending=True, clear_actions=True):
+        if cancel_pending:
+            try:
+                self.scheduler.cancel_pending()
+            except Exception:
+                pass
+        if invalidate_pending:
+            try:
+                self.scheduler.discard = True
+            except Exception:
+                pass
+        if clear_actions:
+            try:
+                self.scheduler.active_executor = None
+                self.scheduler.active_agent = None
+                self.scheduler.current_action = None
+                self.scheduler.index = 0
+            except Exception:
+                pass
+            for aid in self.agent_ids:
+                try:
+                    self.inputs[aid] = {"left": False, "right": False, "jump": False}
+                    body = self.agents[aid]
+                    body.input_left = False
+                    body.input_right = False
+                    body.input_jump = False
+                    body.jump_requested = False
+                except Exception:
+                    pass
+        if archive_memory:
+            for aid, mem in self.agent_memories.items():
+                try:
+                    self.memory_archive.setdefault(aid, []).append({
+                        "level": self.level_id,
+                        "level_id": self.level_id,
+                        "recent_actions": [dict(x) if isinstance(x, dict) else x for x in list(mem.recent_actions)],
+                        "significant_movements": [dict(x) if isinstance(x, dict) else x for x in list(mem.significant_movements)],
+                        "shared_resets": [dict(x) if isinstance(x, dict) else x for x in list(mem.shared_resets)],
+                    })
+                except Exception:
+                    pass
+        # Clear geometry-specific movement memories for the new level.
+        for mem in self.agent_memories.values():
+            try:
+                mem.recent_actions.clear()
+            except Exception:
+                pass
+            try:
+                mem.significant_movements.clear()
+            except Exception:
+                pass
+            try:
+                mem.shared_resets.clear()
+            except Exception:
+                pass
+        # Load new level.
+        new_level = load_level(level_id)
+        validate_level(new_level)
+        self.level = new_level
+        self.level_id = new_level.id
+        self.level_name = new_level.name
+        try:
+            self.campaign_index = self.campaign_levels.index(self.level_id)
+        except ValueError:
+            pass
+        self._level_summary_finalized = False
+        # Reset stale outcomes.
+        self.last_outcomes = {aid: None for aid in self.agent_ids}
+        self.last_outcome = None
+        self.scheduler.last_outcomes = self.last_outcomes
+        self.scheduler.last_outcome = None
+        self.reset_pending = False
+        self.reset_timer = 0.0
+        self._restore_physical()
+        try:
+            self.scheduler._sync_stats()
+        except Exception:
+            pass
+        if reset_attempt:
+            self.attempt_number = 1
+            self.decisions_this_attempt = 0
+            self.ticks_this_attempt = 0
+            self.ticks_this_level = 0
+            self.decisions_this_level = 0
+            self.failed_attempts_this_level = 0
+            self.completed_attempts_this_level = 0
+            self.attempt_status = STATUS_IN_PROGRESS
+            self._attempt_finalized = False
+        self._pending_completion_finalization = False
+        self.scheduler.index = 0
+        return self.level
+
+    # Aliases for level selection.
+    set_level = change_level
+    switch_level = change_level
+    select_level = change_level
+    start_level = change_level
+    load_level = change_level
+
+    def advance_level(self):
+        if not self.completed or self.campaign_completed:
+            return False
+        if self.campaign_index >= len(self.campaign_levels) - 1:
+            self.campaign_completed = True
+            # Campaign summary.
+            self.campaign_summary = {
+                "completed": True,
+                "levels": [s.get("level") for s in self.level_summaries],
+                "total_decisions": self.total_decisions,
+                "total_ticks": self.total_ticks,
+                "failed_attempts": self.failed_attempts,
+                "level_summaries": list(self.level_summaries),
+            }
+            return False
+        self.campaign_index += 1
+        next_id = self.campaign_levels[self.campaign_index]
+        self.change_level(next_id, reset_attempt=True, archive_memory=True)
+        return True
+
+    def advance_campaign(self):
+        return self.advance_level()
+
+    def next_level(self):
+        return self.advance_level()
+
+    def inspect_agent(self, agent_id=None):
+        if agent_id is None:
+            agent_id = self.selected_agent
+        if agent_id not in self.agents:
+            return {}
+        body = self.agents[agent_id]
+        mem = self.agent_memories.get(agent_id)
+        controllers = getattr(self.scheduler, "controllers", {}) or {}
+        c = controllers.get(agent_id)
+        diag = c.diagnostics() if hasattr(c, "diagnostics") else {}
+        last_obs = getattr(self.scheduler, "last_observations", {}).get(agent_id)
+        last_req = getattr(self.scheduler, "last_requested_actions", {}).get(agent_id)
+        last_acc = getattr(self.scheduler, "last_accepted_actions", {}).get(agent_id)
+        last_out = self.last_outcomes.get(agent_id)
+        return {
+            "agent": agent_id,
+            "identity": agent_id,
+            "controller_mode": ("llm" if "LLM" in type(c).__name__ or "CrossingLLM" in type(c).__name__ else "offline") if c is not None else "unknown",
+            "controller": type(c).__name__ if c is not None else None,
+            "provider": diag.get("provider"),
+            "model": diag.get("model"),
+            "position": [body.x, body.y],
+            "velocity": [body.vx, body.vy],
+            "grounded": body.grounded,
+            "exited": body.exited,
+            "out_of_bounds": body.out_of_bounds,
+            "latest_observation": last_obs,
+            "latest_requested_action": last_req,
+            "latest_accepted_action": last_acc,
+            "latest_outcome": (last_out.to_dict() if hasattr(last_out, "to_dict") else last_out),
+            "recent_personal_actions": list(mem.recent_actions) if mem is not None else [],
+            "significant_movements": list(mem.significant_movements) if mem is not None else [],
+            "shared_resets": list(mem.shared_resets) if mem is not None else [],
+            "request_state": getattr(self.scheduler, "pending_agent", None),
+            "pending": getattr(self.scheduler, "pending", None) is not None,
+            "latest_latency": diag.get("latency"),
+            "request_count": diag.get("requests", 0),
+            "successful_requests": diag.get("successful", 0),
+            "failed_requests": diag.get("failed", 0),
+            "retry_count": diag.get("retries", 0),
+            "input_tokens": diag.get("input_tokens", 0),
+            "output_tokens": diag.get("output_tokens", 0),
+            "total_tokens": diag.get("total_tokens", 0),
+            "estimated_usage": diag.get("total_tokens", 0),
+            "latest_error": (diag.get("errors") or [None])[-1],
+            "provider_errors": diag.get("provider_errors", 0),
+        }
+
+    inspect = inspect_agent
+    developer_inspector = inspect_agent
+    inspector = inspect_agent
+
+    def geometry_debug_data(self):
+        return {
+            "agents": [{"id": aid, "rect": list(self.agents[aid].rect), "position": [self.agents[aid].x, self.agents[aid].y]} for aid in self.agent_ids],
+            "solids": [list(r) for r in self.level.solids],
+            "platforms": [list(r) for r in self.level.platforms],
+            "start_terrain": [list(r) for r in self.level.start_terrain],
+            "destination_terrain": [list(r) for r in self.level.destination_terrain],
+            "exit_region": list(self.level.exit_region),
+            "fall_boundary": self.level.fall_boundary,
+            "world_width": self.level.world_width,
+            "world_height": self.level.world_height,
+        }
+
+    geometry_diagnostics = geometry_debug_data
+    debug_geometry = geometry_debug_data
+
+    def prompt_size_report(self, observation=None, settings=None):
+        from .llm_controller import measure_prompt_size
+        if observation is None:
+            from .observation import build_observation
+            aid = self.selected_agent or self.agent_ids[0]
+            observation = build_observation(self, aid)
+        return measure_prompt_size(observation, settings)
+
 
     def trigger_shared_reset(self, failed_agent: str, outcome: Any = None,
                              decision_number: Optional[int] = None,
@@ -469,6 +790,7 @@ class Engine:
         self.tick_count += 1
         self.ticks_this_attempt += 1
         self.total_ticks += 1
+        self.ticks_this_level += 1
 
         # Exit / OOB detection.
         newly_oob = []
@@ -493,7 +815,8 @@ class Engine:
         if len(self.exited) == len(self.agent_ids):
             self.completed = True
             if not self._attempt_finalized:
-                self._finalize_attempt(STATUS_COMPLETED)
+                # Defer finalization until the scheduler has recorded this decision.
+                self._pending_completion_finalization = True
 
         # Automatic shared reset when no action is in progress (e.g. manual mode).
         if newly_oob and not self.reset_pending and not self._resetting:
@@ -579,6 +902,22 @@ class Engine:
         }
         status["communication"] = list(self.conversation)
         status["recent_messages"] = list(self.conversation)
+        status["current_level_decisions"] = self.decisions_this_level
+        status["level_decisions"] = self.decisions_this_level
+        status["current_level_ticks"] = self.ticks_this_level
+        status["level_ticks"] = self.ticks_this_level
+        status["failed_attempts_this_level"] = self.failed_attempts_this_level
+        status["completed_attempts_this_level"] = self.completed_attempts_this_level
+        status["cumulative_decisions"] = self.total_decisions
+        status["cumulative_ticks"] = self.total_ticks
+        status["cumulative_failed_attempts"] = self.failed_attempts
+        status["campaign_completed"] = self.campaign_completed
+        status["level_summaries"] = list(self.level_summaries)
+        status["level_completion_summary"] = self.level_completion_summary
+        status["current_level_summary"] = self.current_level_summary
+        if hasattr(self, "campaign_summary"):
+            status["campaign_summary"] = self.campaign_summary
+
         # LLM/token accounting (best-effort).
         try:
             controllers = getattr(self.scheduler, "controllers", {}) or {}
