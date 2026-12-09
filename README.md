@@ -31,3 +31,27 @@ python -m pytest -q
 - [Architecture](docs/architecture.md): simulation ownership, agent information boundaries, actions, scheduling, and snapshots.
 - [Map authoring](docs/map-authoring.md): editing the office in Tiled and rebuilding its starter assets.
 - [Development and verification](docs/development.md): tests, limitations, and diagnostic behavior.
+
+## The Crossing
+
+The Crossing is a separate side-view platforming scenario. Run it with:
+
+```sh
+liminal-loop --scenario crossing
+```
+
+Headless (physics ticks):
+
+```sh
+liminal-loop --scenario crossing --headless 100
+```
+
+Controls (developer testing mode):
+
+- `1`/`2`/`3` or `Tab`: select Jay/Mark/Stan.
+- Left/Right arrows or `A`/`D`: move selected agent.
+- `Space`, `Up`, or `W`: jump.
+- `R`: reset the level.
+- `Esc`: quit.
+
+Registry Annex remains the default scenario (`liminal-loop`).

@@ -3,13 +3,34 @@ import json
 from .llm.settings import Settings
 from .simulation.engine import Engine
 
+
 def main():
-    parser = argparse.ArgumentParser(description="Liminal Loop | Registry Annex")
+    parser = argparse.ArgumentParser(description="Liminal Loop")
+    parser.add_argument("--scenario", choices=["registry", "crossing"], default="registry",
+                        help="scenario to run (default: registry)")
     parser.add_argument("--headless", type=int, metavar="DECISIONS",
-                        help="execute N sequential decisions and emit Overseer JSON")
+                        help="execute N sequential decisions/ticks and emit JSON")
     args = parser.parse_args()
     if args.headless is not None and args.headless < 0:
         parser.error("decision count must be nonnegative")
+
+    if args.scenario == "crossing":
+        from .crossing.engine import Engine as CrossingEngine
+        engine = CrossingEngine()
+        try:
+            if args.headless is not None:
+                for _ in range(args.headless):
+                    engine.step()
+                    if engine.completed:
+                        break
+                print(json.dumps(engine.status()))
+            else:
+                from .crossing.viewer import run
+                run(engine)
+        finally:
+            pass
+        return
+
     try:
         settings = Settings.load()
     except ValueError as exc:
