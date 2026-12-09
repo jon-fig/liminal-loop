@@ -1,20 +1,33 @@
 """Simulation state for The Crossing scenario."""
 
+from collections import deque
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
-from .constants import AGENT_COLORS, AGENT_NAMES
+from .constants import AGENT_COLORS, AGENT_NAMES, RESET_PRESENTATION_DELAY
 from .controller import OfflineController
 from .level import Level, load_level, validate_level
+from .memory import (
+    AgentMemory,
+    FailureRecord,
+    DETAILED_ATTEMPT_RECORDS,
+    MEMORY_RECENT_PERSONAL_ACTIONS,
+)
 from .physics import AgentBody, reset_body, step_all
 from .scheduler import CrossingScheduler
+
+# Attempt status constants.
+STATUS_IN_PROGRESS = "in_progress"
+STATUS_FAILED = "failed"
+STATUS_COMPLETED = "completed"
+STATUS_RESTARTED = "restarted"
 
 
 class Engine:
     """Crossing scenario engine (side-view platforming)."""
 
     def __init__(self, level: str = "first_steps", agents: Optional[List[str]] = None,
-                 level_obj: Optional[Level] = None):
+                 level_obj: Optional[Level] = None, presentation_delay: float = RESET_PRESENTATION_DELAY):
         self.scenario_name = "The Crossing"
         if level_obj is not None:
             self.level = level_obj
@@ -51,7 +64,33 @@ class Engine:
         self.failed = False
         self.inputs = {aid: {"left": False, "right": False, "jump": False} for aid in self.agent_ids}
 
-        self.reset()
+        # Attempt / session lifecycle.
+        self.presentation_delay = float(presentation_delay)
+        self.headless = False
+        self.reset_pending = False
+        self._resetting = False
+        self.reset_timer = 0.0
+        self.termination_reason = None
+
+        self.attempt_number = 1
+        self.total_decisions = 0
+        self.decisions_this_attempt = 0
+        self.total_ticks = 0
+        self.ticks_this_attempt = 0
+        self.attempt_status = STATUS_IN_PROGRESS
+        self.failed_attempts = 0
+        self.completed_attempts = 0
+        self.attempt_history: List[Dict[str, Any]] = []
+        self.failure_records: List[FailureRecord] = []
+        self.last_failure_record: Optional[FailureRecord] = None
+        self._attempt_finalized = False
+
+        # Persistent agent memory.
+        self.agent_memories: Dict[str, AgentMemory] = {aid: AgentMemory() for aid in self.agent_ids}
+        # Alias expected by some consumers.
+        self.memory = self.agent_memories
+
+        self._restore_physical(initial=True)
 
     # Aliases for convenience / compatibility.
     @property
@@ -66,13 +105,27 @@ class Engine:
     def current_level(self):
         return self.level_id
 
-    def reset(self) -> None:
-        """Manual reset restoring initial level state."""
+    @property
+    def attempt(self):
+        return self.attempt_number
+
+    @property
+    def attempts(self):
+        return self.attempt_number
+
+    @property
+    def ticks(self):
+        return self.tick_count
+
+    def _restore_physical(self, initial: bool = False) -> None:
+        """Restore initial level state without lifecycle finalization."""
         self.exited = set()
         self.out_of_bounds = set()
         self.failed = False
         self.completed = False
         self.tick_count = 0
+        self.ticks_this_attempt = 0
+        self.decisions_this_attempt = 0
         self.last_outcomes = {aid: None for aid in self.agent_ids}
         self.last_outcome = None
         self.scheduler.reset()
@@ -93,9 +146,188 @@ class Engine:
             if on_ground(body, solids):
                 body.grounded = True
                 body.vy = 0.0
+                body.last_grounded_position = (body.x, body.y)
+        self.scheduler.index = 0
+
+    def reset(self) -> None:
+        """Restart the current attempt while retaining session memory."""
+        self.restart_attempt()
 
     def reset_level(self) -> None:
-        self.reset()
+        self.restart_attempt()
+
+    def restart_attempt(self) -> None:
+        """Restart the current attempt (retain memory and session stats)."""
+        if not self._attempt_finalized and self.attempt_status == STATUS_IN_PROGRESS:
+            # Record as a manual restart of the in-progress attempt.
+            self._finalize_attempt(STATUS_RESTARTED, manual=True)
+        self._restore_physical()
+        self.attempt_number += 1
+        self.attempt_status = STATUS_IN_PROGRESS
+        self._attempt_finalized = False
+        self.reset_pending = False
+        self.reset_timer = 0.0
+        self.scheduler.index = 0
+
+    # Aliases for manual attempt restart.
+    reset_attempt = restart_attempt
+    restart_current_attempt = restart_attempt
+
+    def reset_session(self) -> None:
+        """Start an entirely new session, clearing memory and stats."""
+        self.new_session()
+
+    def new_session(self) -> None:
+        for aid in self.agent_ids:
+            self.agent_memories[aid] = AgentMemory()
+        self.memory = self.agent_memories
+        self.attempt_history = []
+        self.failure_records = []
+        self.last_failure_record = None
+        self.total_decisions = 0
+        self.total_ticks = 0
+        self.failed_attempts = 0
+        self.completed_attempts = 0
+        self.termination_reason = None
+        self.attempt_number = 1
+        self._attempt_finalized = False
+        self.attempt_status = STATUS_IN_PROGRESS
+        self._restore_physical()
+        self.scheduler.reset()
+        self.scheduler.index = 0
+        self.reset_pending = False
+        self.reset_timer = 0.0
+
+    # Aliases for full session reset.
+    reset_all = new_session
+    clear_session = new_session
+    reset_everything = new_session
+
+    def _finalize_attempt(self, status: str, failed_agent: Optional[str] = None,
+                          failure_record: Optional[FailureRecord] = None,
+                          manual: bool = False) -> None:
+        if self._attempt_finalized:
+            return
+        self._attempt_finalized = True
+        summary = {
+            "attempt": self.attempt_number,
+            "level": self.level_id,
+            "status": status,
+            "manual": manual,
+            "decisions": self.decisions_this_attempt,
+            "ticks": self.ticks_this_attempt,
+            "failed_agent": failed_agent,
+        }
+        if failure_record is not None:
+            summary["failure_record"] = (failure_record.to_dict()
+                                         if hasattr(failure_record, "to_dict") else failure_record)
+        self.attempt_history.append(summary)
+        if len(self.attempt_history) > DETAILED_ATTEMPT_RECORDS:
+            self.attempt_history.pop(0)
+        if status == STATUS_FAILED:
+            self.failed_attempts += 1
+        elif status == STATUS_COMPLETED:
+            self.completed_attempts += 1
+        self.attempt_status = status
+
+    def trigger_shared_reset(self, failed_agent: str, outcome: Any = None,
+                             decision_number: Optional[int] = None,
+                             reason: str = "out_of_bounds") -> bool:
+        if self._resetting or self.reset_pending:
+            return False
+        self._resetting = True
+        try:
+            body = self.agents[failed_agent]
+            other_progress = {}
+            for aid, b in self.agents.items():
+                if aid == failed_agent:
+                    continue
+                other_progress[aid] = {
+                    "position": [b.x, b.y],
+                    "exited": b.exited,
+                    "out_of_bounds": b.out_of_bounds,
+                    "grounded": b.grounded,
+                }
+            reached = [aid for aid in self.agent_ids
+                       if (aid in self.exited) or self.agents[aid].exited]
+            last_grounded = getattr(body, "last_grounded_position", None)
+            last_grounded_list = (list(last_grounded) if last_grounded is not None else None)
+            fr = FailureRecord(
+                attempt_number=self.attempt_number,
+                level_id=self.level_id,
+                failed_agent=failed_agent,
+                decision_number=(decision_number if decision_number is not None
+                                 else self.total_decisions),
+                requested_action=(outcome.action if (outcome is not None and hasattr(outcome, "action"))
+                                  else (outcome.get("action") if isinstance(outcome, dict) else None)),
+                starting_position=list(outcome.start_position) if (outcome is not None and hasattr(outcome, "start_position")) else [body.x, body.y],
+                last_grounded_position=last_grounded_list,
+                final_position=list(outcome.end_position) if (outcome is not None and hasattr(outcome, "end_position")) else [body.x, body.y],
+                requested_displacement=(outcome.requested_displacement if (outcome is not None and hasattr(outcome, "requested_displacement")) else 0.0),
+                actual_displacement=(outcome.actual_displacement if (outcome is not None and hasattr(outcome, "actual_displacement")) else 0.0),
+                terrain_geometry=[list(r) for r in self.level.solids],
+                failure_reason=reason,
+                other_agents=other_progress,
+                agents_reached_exit=reached,
+                ticks=(outcome.ticks if (outcome is not None and hasattr(outcome, "ticks")) else None),
+            )
+
+            # Finalize the failed attempt.
+            self._finalize_attempt(STATUS_FAILED, failed_agent=failed_agent, failure_record=fr)
+
+            # Update persistent memories.
+            shared_summary = {
+                "attempt": fr.attempt_number,
+                "level": fr.level_id,
+                "triggered_by": failed_agent,
+                "reason": reason,
+                "decision": fr.decision_number,
+                "failed_action": fr.requested_action,
+                "failed_start": fr.starting_position,
+                "failed_final": fr.final_position,
+                "requested_displacement": fr.requested_displacement,
+                "actual_displacement": fr.actual_displacement,
+                "other_agents": fr.other_agents,
+                "agents_reached_exit": fr.agents_reached_exit,
+            }
+            for aid in self.agent_ids:
+                mem = self.agent_memories.get(aid)
+                if mem is not None:
+                    mem.shared_resets.append(shared_summary)
+            failed_mem = self.agent_memories.get(failed_agent)
+            if failed_mem is not None:
+                failed_mem.significant_movements.append({
+                    "type": "reset_triggered",
+                    "attempt": fr.attempt_number,
+                    "decision": fr.decision_number,
+                    "action": fr.requested_action,
+                    "start": fr.starting_position,
+                    "final": fr.final_position,
+                    "requested": fr.requested_displacement,
+                    "actual": fr.actual_displacement,
+                    "reason": reason,
+                })
+
+            self.last_failure_record = fr
+            self.failure_records.append(fr)
+            if len(self.failure_records) > DETAILED_ATTEMPT_RECORDS:
+                self.failure_records.pop(0)
+
+            # Restore physical state.
+            self._restore_physical()
+            self.attempt_number += 1
+            self.attempt_status = STATUS_IN_PROGRESS
+            self._attempt_finalized = False
+
+            if self.headless:
+                self.reset_pending = False
+                self.reset_timer = 0.0
+            else:
+                self.reset_pending = True
+                self.reset_timer = self.presentation_delay
+            return True
+        finally:
+            self._resetting = False
 
     def select_agent(self, agent_id: str) -> None:
         if agent_id in self.agents:
@@ -164,14 +396,19 @@ class Engine:
 
         step_all(list(self.agents.values()), self.level, dt)
         self.tick_count += 1
+        self.ticks_this_attempt += 1
+        self.total_ticks += 1
 
-        # Exit detection.
+        # Exit / OOB detection.
+        newly_oob = []
         for aid in self.agent_ids:
             body = self.agents[aid]
             if body.exited:
                 continue
             if body.out_of_bounds:
-                self.out_of_bounds.add(aid)
+                if aid not in self.out_of_bounds:
+                    self.out_of_bounds.add(aid)
+                    newly_oob.append(aid)
                 self.failed = True
                 continue
             # Intersection with exit region.
@@ -184,6 +421,16 @@ class Engine:
 
         if len(self.exited) == len(self.agent_ids):
             self.completed = True
+            if not self._attempt_finalized:
+                self._finalize_attempt(STATUS_COMPLETED)
+
+        # Automatic shared reset when no action is in progress (e.g. manual mode).
+        if newly_oob and not self.reset_pending and not self._resetting:
+            if (not getattr(self, "_action_in_progress", False)
+                    and getattr(self.scheduler, "active_executor", None) is None):
+                aid = newly_oob[0]
+                self.trigger_shared_reset(aid, None, decision_number=self.total_decisions,
+                                         reason="out_of_bounds")
 
     # Aliases.
     def tick(self, dt: Optional[float] = None) -> None:
@@ -212,10 +459,21 @@ class Engine:
             "level": self.level_name,
             "level_id": self.level_id,
             "tick": self.tick_count,
+            "ticks_this_attempt": self.ticks_this_attempt,
+            "total_ticks": self.total_ticks,
             "selected": self.selected_agent,
             "exited": sorted(self.exited),
             "out_of_bounds": sorted(self.out_of_bounds),
             "completed": self.completed,
+            "attempt": self.attempt_number,
+            "attempt_number": self.attempt_number,
+            "attempt_status": self.attempt_status,
+            "decisions_this_attempt": self.decisions_this_attempt,
+            "total_decisions": self.total_decisions,
+            "failed_attempts": self.failed_attempts,
+            "completed_attempts": self.completed_attempts,
+            "reset_pending": self.reset_pending,
+            "termination_reason": self.termination_reason,
             "agents": {
                 aid: {
                     "position": self.agents[aid].position,
@@ -235,7 +493,19 @@ class Engine:
             "current_action": self.scheduler.current_action,
         }
         if self.last_outcome is not None:
-            status["last_outcome"] = self.last_outcome.to_dict() if hasattr(self.last_outcome, "to_dict") else self.last_outcome
+            status["last_outcome"] = (self.last_outcome.to_dict()
+                                     if hasattr(self.last_outcome, "to_dict") else self.last_outcome)
+        if self.last_failure_record is not None:
+            status["last_failure"] = self.last_failure_record.to_dict()
+            status["most_recent_failure"] = self.last_failure_record.to_dict()
+        status["memory"] = {
+            aid: {
+                "recent_actions": len(self.agent_memories[aid].recent_actions),
+                "significant_movements": len(self.agent_memories[aid].significant_movements),
+                "shared_resets": len(self.agent_memories[aid].shared_resets),
+            }
+            for aid in self.agent_ids
+        }
         return status
 
 

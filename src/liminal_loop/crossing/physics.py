@@ -4,7 +4,7 @@ No external physics dependency. Fixed timestep (see constants.DT).
 """
 
 from dataclasses import dataclass, field
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from .constants import (
     AGENT_HEIGHT,
@@ -42,6 +42,8 @@ class AgentBody:
     exited: bool = False
     out_of_bounds: bool = False
     active: bool = True
+    # Last grounded position (top-left) for diagnostics/failure records.
+    last_grounded_position: Optional[Tuple[float, float]] = None
 
     @property
     def position(self) -> Tuple[float, float]:
@@ -165,6 +167,10 @@ def step_body(body: AgentBody, level: Level, dt: float, solids: List[Rect] | Non
                 if body.vy > 0:
                     body.vy = 0.0
 
+    # Track last grounded position.
+    if body.grounded:
+        body.last_grounded_position = (body.x, body.y)
+
     # Out-of-bounds check.
     if body.y + body.height > level.fall_boundary:
         body.out_of_bounds = True
@@ -191,6 +197,6 @@ def reset_body(body: AgentBody, spawn: Tuple[float, float]) -> None:
     body.input_right = False
     body.input_jump = False
     body.jump_requested = False
+    body.last_grounded_position = spawn
     # Determine initial grounded.
-    # (left as False; first step's support check handles it, but set True if on ground)
     pass

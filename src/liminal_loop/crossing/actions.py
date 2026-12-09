@@ -237,7 +237,11 @@ class ActionExecutor:
 
         # Track collision: if body didn't move as expected horizontally.
         prev_x = body.x
-        engine.step()
+        engine._action_in_progress = True
+        try:
+            engine.step()
+        finally:
+            engine._action_in_progress = False
         self.ticks += 1
         if abs(body.x - prev_x) < 0.001 and (
             (self.action_type == "walk" and not self.reached)

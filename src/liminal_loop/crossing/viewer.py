@@ -30,6 +30,7 @@ def run(engine):
         selected = engine.selected_agent
         accumulator = 0.0
         running = True
+        show_diag = False
         while running:
             dt = clock.tick(60) / 1000.0
             for ev in pg.event.get():
@@ -71,9 +72,14 @@ def run(engine):
                         if mode == "manual":
                             engine.jump(selected)
                     elif ev.key == pg.K_r:
-                        engine.reset()
+                        if ev.mod & pg.KMOD_SHIFT:
+                            engine.reset_session()
+                        else:
+                            engine.restart_attempt()
                         scheduler.reset()
                         mode = "manual"
+                    elif ev.key == pg.K_i:
+                        show_diag = not show_diag
                     elif ev.key == pg.K_LEFT:
                         pass
 
@@ -96,6 +102,13 @@ def run(engine):
                 while accumulator >= engine.dt:
                     scheduler.update(engine.dt)
                     accumulator -= engine.dt
+
+            # Presentation delay countdown (does not affect simulation determinism).
+            if engine.reset_pending:
+                engine.reset_timer -= dt
+                if engine.reset_timer <= 0:
+                    engine.reset_pending = False
+                    engine.reset_timer = 0.0
 
             # Draw.
             w, h = screen.get_size()
@@ -152,20 +165,39 @@ def run(engine):
             pg.draw.line(screen, (180, 80, 80), (0, int(fy)), (w, int(fy)), 1)
 
             screen.blit(title.render(f"{engine.scenario_name} - {engine.level_name}", True, TEXT), (10, 8))
-            status = f"Mode: {mode}   Selected: {engine.agents[selected].name if selected in engine.agents else selected}   Tick: {engine.tick_count}   Exited: {len(engine.exited)}/{len(engine.agent_ids)}"
+            status = (f"Mode: {mode}   Selected: {engine.agents[selected].name if selected in engine.agents else selected}   "
+                      f"Tick: {engine.tick_count}   Exited: {len(engine.exited)}/{len(engine.agent_ids)}   "
+                      f"Attempt: {engine.attempt_number}   Failed: {engine.failed_attempts}")
             screen.blit(small.render(status, True, DIM), (10, 36))
-            sched = f"Sched: {'RUN' if scheduler.running else 'PAUSE'}   Decisions: {scheduler.decision_count}   Current: {scheduler.active_agent or '-'}   Action: {scheduler.current_action}"
+            sched = (f"Sched: {'RUN' if scheduler.running else 'PAUSE'}   Decisions: {scheduler.decision_count}   "
+                     f"TotalDec: {engine.total_decisions}   AttemptDec: {engine.decisions_this_attempt}   "
+                     f"Current: {scheduler.active_agent or '-'}   Action: {scheduler.current_action}")
             screen.blit(small.render(sched, True, DIM), (10, 52))
             if selected in engine.agents:
                 b = engine.agents[selected]
                 info = f"pos=({b.x:.1f},{b.y:.1f}) vel=({b.vx:.1f},{b.vy:.1f}) grounded={b.grounded}"
                 screen.blit(small.render(info, True, DIM), (10, 68))
+            mem_counts = "Mem: " + ", ".join(
+                f"{aid}:{len(engine.agent_memories[aid].recent_actions)}/"
+                f"{len(engine.agent_memories[aid].significant_movements)}/"
+                f"{len(engine.agent_memories[aid].shared_resets)}"
+                for aid in engine.agent_ids)
+            screen.blit(small.render(mem_counts, True, DIM), (10, 84))
+            if engine.last_failure_record is not None:
+                fr = engine.last_failure_record
+                reset_text = (f"Last reset: attempt {fr.attempt_number} by {fr.failed_agent} "
+                              f"({fr.failure_reason})")
+                screen.blit(small.render(reset_text, True, DIM), (10, 100))
             if engine.last_outcome is not None:
                 lo = engine.last_outcome
                 d = lo.to_dict() if hasattr(lo, "to_dict") else lo
                 outcome_text = f"Last: {d.get('agent')} {d.get('status')} actual={d.get('actual_displacement'):.1f}"
-                screen.blit(small.render(outcome_text, True, DIM), (10, 84))
-            controls = "M auto/manual  Space pause/resume  N single step  Arrows/A-D manual  Up/W jump  R reset  Esc quit"
+                screen.blit(small.render(outcome_text, True, DIM), (10, 116))
+            if engine.reset_pending:
+                msg = small.render(f"Team restarting (attempt {engine.attempt_number})...", True, (220, 100, 100))
+                screen.blit(msg, (w // 2 - msg.get_width() // 2, h // 2 - 20))
+            controls = ("M auto/manual  Space pause/resume  N single step  Arrows/A-D manual  Up/W jump  "
+                        "R restart attempt  Shift+R new session  I diagnostics  Esc quit")
             screen.blit(small.render(controls, True, DIM), (10, h - 20))
 
             if engine.completed:
@@ -174,6 +206,20 @@ def run(engine):
             if engine.failed:
                 msg = small.render("FAILED (out of bounds)", True, (220, 100, 100))
                 screen.blit(msg, (w // 2 - msg.get_width() // 2, h // 2))
+
+            if show_diag:
+                panel_y = 132
+                mem = engine.agent_memories.get(selected) if selected in engine.agent_memories else None
+                lines = [f"Diagnostics: {selected}"]
+                if mem is not None:
+                    lines.append(f"recent_actions={len(mem.recent_actions)} significant={len(mem.significant_movements)} shared={len(mem.shared_resets)}")
+                    for rec in list(mem.shared_resets)[-2:]:
+                        lines.append(f"reset: attempt {rec.get('attempt')} by {rec.get('triggered_by')}")
+                lines.append(f"attempt_history={len(engine.attempt_history)}")
+                for a in engine.attempt_history[-3:]:
+                    lines.append(f"attempt {a.get('attempt')}: {a.get('status')} dec={a.get('decisions')} ticks={a.get('ticks')}")
+                for i, line in enumerate(lines):
+                    screen.blit(small.render(line, True, DIM), (10, panel_y + i * 14))
 
             pg.display.flip()
 

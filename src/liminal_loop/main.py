@@ -22,7 +22,9 @@ def main():
                 # Run autonomous decisions until limit/completion/failure.
                 limit = args.headless if args.headless > 0 else 1000
                 engine.scheduler.run_headless(max_decisions=limit)
-                print(json.dumps(engine.status()))
+                st = engine.status()
+                st["termination_reason"] = engine.termination_reason
+                print(json.dumps(st))
             else:
                 from .crossing.viewer import run
                 run(engine)

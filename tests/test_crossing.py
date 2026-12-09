@@ -165,9 +165,11 @@ def test_out_of_bounds_detection():
     body.grounded = False
     engine.select_agent("jay")
     engine.step()
-    assert body.out_of_bounds is True
-    assert "jay" in engine.out_of_bounds
-    assert engine.failed is True
+    # Out-of-bounds triggers an automatic shared reset.
+    assert engine.last_failure_record is not None
+    assert engine.last_failure_record.failed_agent == "jay"
+    assert engine.attempt_number == 2
+    assert body.out_of_bounds is False
 
 
 def test_manual_reset():

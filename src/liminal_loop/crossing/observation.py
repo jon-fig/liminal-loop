@@ -14,6 +14,14 @@ from .constants import (
 
 def build_observation(engine, agent_id, last_outcome=None):
     body = engine.agents[agent_id]
+    mem = None
+    try:
+        mem = engine.agent_memories.get(agent_id)
+    except Exception:
+        try:
+            mem = engine.memory.get(agent_id)
+        except Exception:
+            mem = None
     level = engine.level
     others = {}
     for aid, other in engine.agents.items():
@@ -55,6 +63,27 @@ def build_observation(engine, agent_id, last_outcome=None):
         "fall_boundary": level.fall_boundary,
         "agents": others,
     }
+    obs["attempt"] = getattr(engine, "attempt_number", 1)
+    obs["attempt_number"] = getattr(engine, "attempt_number", 1)
+    obs["attempt_decisions"] = getattr(engine, "decisions_this_attempt", 0)
+    obs["attempt_decision_count"] = getattr(engine, "decisions_this_attempt", 0)
+    obs["previous_failures"] = getattr(engine, "failed_attempts", 0)
+    obs["previous_failure_count"] = getattr(engine, "failed_attempts", 0)
+    obs["failed_attempts"] = getattr(engine, "failed_attempts", 0)
+    if mem is not None:
+        obs["memory"] = {
+            "recent_actions": list(getattr(mem, "recent_actions", [])),
+            "significant_movements": list(getattr(mem, "significant_movements", [])),
+            "shared_resets": list(getattr(mem, "shared_resets", [])),
+        }
+        obs["recent_personal_actions"] = list(getattr(mem, "recent_actions", []))
+        obs["significant_movements"] = list(getattr(mem, "significant_movements", []))
+        obs["recent_shared_resets"] = list(getattr(mem, "shared_resets", []))
+    else:
+        obs["memory"] = {"recent_actions": [], "significant_movements": [], "shared_resets": []}
+        obs["recent_personal_actions"] = []
+        obs["significant_movements"] = []
+        obs["recent_shared_resets"] = []
     if last_outcome is not None:
         obs["last_outcome"] = (last_outcome.to_dict() if hasattr(last_outcome, "to_dict")
                                else last_outcome)

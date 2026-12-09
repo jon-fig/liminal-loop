@@ -12,14 +12,15 @@ liminal-loop --scenario crossing --headless 100
 ## Architecture
 
 - `src/liminal_loop/crossing/`: scenario package.
-- `constants.py`: centralized, documented physics constants (60 ticks/sec) and action limits.
+- `constants.py`: centralized, documented physics constants (60 ticks/sec), action limits, presentation delay, memory limits.
 - `level.py`: data-driven level definitions (`First Steps`).
 - `physics.py`: deterministic platform physics (no external engine).
-- `engine.py`: scenario state, agent bodies, exit/OOB tracking, reset.
+- `engine.py`: scenario state, agent bodies, exit/OOB tracking, attempt lifecycle, shared resets.
 - `actions.py`: structured actions, validation, execution.
 - `observation.py`: compact structured observations.
 - `controller.py`: controller interface and deterministic offline controller.
 - `scheduler.py`: round-robin decision scheduler.
+- `memory.py`: bounded persistent agent memory and failure records.
 - `viewer.py`: Pygame side-view renderer and developer controls.
 
 ## First Steps
@@ -56,11 +57,45 @@ Structured result includes agent, action, valid, status, start/end positions, re
 
 ## Observation
 
-Compact serializable dict with agent identity, position, velocity, grounded state, level id, body dimensions, movement/jump limits, terrain/platform/exit geometry, other agents, and last outcome.
+Compact serializable dict with agent identity, position, velocity, grounded state, level id, body dimensions, movement/jump limits, terrain/platform/exit geometry, other agents, and last outcome. Round 3 adds attempt number, attempt decision count, previous failure count, and bounded memory structures (recent personal actions, significant movements, shared reset summaries).
+
+## Attempt lifecycle (Round 3)
+
+Session-level state persists across automatic attempt resets; attempt-level state resets.
+
+Tracked fields include: current level id, attempt number (starts at 1), total session decisions, decisions this attempt, total session physics ticks, ticks this attempt, attempt status, failed attempt count, completed attempt count.
+
+Lifecycle events: starting a new session, starting a new attempt, failing an attempt, completing a level, manually restarting the session/attempt.
+
+## Automatic shared resets
+
+When any participating agent falls out of bounds, the entire team restarts the level. All agents return to spawn positions; positions, velocities, grounded/collision state, exit arrival, active actions, attempt-specific scheduler/controller state reset. Session stats and persistent memory survive.
+
+A short configurable presentation delay (`RESET_PRESENTATION_DELAY`, default 1.0s) applies in graphical mode only; headless execution does not wait. Duplicate resets from the same failure are prevented; the scheduler will not request decisions while a reset is pending; round-robin restarts from Jay. Resets do not unexpectedly resume a manually paused simulation.
+
+## Failure records
+
+A compact serializable `FailureRecord` captures attempt number, level id, failed agent, decision number, requested action, starting position, last grounded position, final position, requested/actual displacement, terrain geometry, failure reason (factual out-of-bounds), other agents' progress, agents that reached the exit, ticks. Captured before physical reset.
+
+## Persistent agent memory
+
+Bounded session-persistent memory per agent survives automatic resets (in-process only; no disk persistence). Each agent stores recent personal action outcomes, significant movement records, and shared reset summaries. Private memories remain isolated; all agents receive a compact shared reset summary. The failing agent retains additional details about its unsuccessful action.
+
+Memory limits (defaults):
+- 6 recent personal action outcomes.
+- 4 significant movement records.
+- 3 shared reset summaries.
+- 10 detailed attempt records (developer history).
+
+## Manual reset controls
+
+- `R`: restart current attempt (retain memory and session stats).
+- `Shift+R`: start a new session (clear memory, history, stats).
+- Existing controls preserved otherwise.
 
 ## Scheduler
 
-Deterministic round-robin order: Jay, Mark, Stan. Skips exited agents. Stops on completion, OOB failure, pause, or decision limit. Single-step and pause/resume supported.
+Deterministic round-robin order: Jay, Mark, Stan. Skips exited agents. Stops on completion, OOB failure, pause, or decision limit. Single-step and pause/resume supported. Headless execution bounded by total decision limit and max attempts.
 
 ## Developer controls
 
@@ -70,10 +105,12 @@ Deterministic round-robin order: Jay, Mark, Stan. Skips exited agents. Stops on 
 - `M`: toggle manual/autonomous mode.
 - `Space`: pause/resume autonomous.
 - `N`: single autonomous decision.
-- `R`: reset level.
+- `R`: restart current attempt.
+- `Shift+R`: new session.
+- `I`: toggle diagnostics panel.
 - `Esc`: quit.
 
-Unselected agents stay horizontally stationary but obey gravity and collisions.
+HUD shows attempt, failed attempts, total/attempt decisions and ticks, memory counts, last reset reason, and reset notification. Headless JSON includes completion status, attempts, failed attempts, total decisions, total ticks, most recent failure, termination reason.
 
 ## Headless
 
@@ -83,8 +120,9 @@ liminal-loop --scenario crossing --headless 100
 
 Runs autonomous decisions and prints JSON status.
 
-## Known limitations (Round 2)
+## Known limitations (Round 3)
 
 - No live LLM integration or inter-agent communication.
-- No persistent memory or automatic shared resets.
+- No disk-persistent memory or save/load.
+- No additional levels, moving platforms, or hazards.
 - Placeholder rectangles only.

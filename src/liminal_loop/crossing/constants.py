@@ -26,6 +26,15 @@ FALL_BOUNDARY = 620.0
 MAX_WALK_DISTANCE = 300.0
 MAX_JUMP_DISTANCE = 300.0
 
+# Presentation delay (seconds) between a failed attempt and the next attempt (graphical).
+RESET_PRESENTATION_DELAY = 1.0
+
+# Memory limits (defaults; see crossing/memory.py).
+MEMORY_RECENT_PERSONAL_ACTIONS = 6
+MEMORY_SIGNIFICANT_MOVEMENTS = 4
+MEMORY_SHARED_RESETS = 3
+DETAILED_ATTEMPT_RECORDS = 10
+
 # Camera / viewport defaults.
 VIEWPORT_WIDTH = 640
 VIEWPORT_HEIGHT = 480
