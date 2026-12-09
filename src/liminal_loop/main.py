@@ -19,10 +19,9 @@ def main():
         engine = CrossingEngine()
         try:
             if args.headless is not None:
-                for _ in range(args.headless):
-                    engine.step()
-                    if engine.completed:
-                        break
+                # Run autonomous decisions until limit/completion/failure.
+                limit = args.headless if args.headless > 0 else 1000
+                engine.scheduler.run_headless(max_decisions=limit)
                 print(json.dumps(engine.status()))
             else:
                 from .crossing.viewer import run

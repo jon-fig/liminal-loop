@@ -4,8 +4,10 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional
 
 from .constants import AGENT_COLORS, AGENT_NAMES
+from .controller import OfflineController
 from .level import Level, load_level, validate_level
 from .physics import AgentBody, reset_body, step_all
+from .scheduler import CrossingScheduler
 
 
 class Engine:
@@ -35,6 +37,12 @@ class Engine:
             self.agents[aid] = body
 
         self.selected_agent = self.agent_ids[0] if self.agent_ids else None
+        self.controllers = {aid: OfflineController() for aid in self.agent_ids}
+        self.scheduler = CrossingScheduler(self)
+        for aid in self.agent_ids:
+            self.scheduler.set_controller(aid, self.controllers[aid])
+        self.last_outcomes = {aid: None for aid in self.agent_ids}
+        self.last_outcome = None
         self.tick_count = 0
         self.dt = 1.0 / 60.0
         self.completed = False
@@ -65,6 +73,9 @@ class Engine:
         self.failed = False
         self.completed = False
         self.tick_count = 0
+        self.last_outcomes = {aid: None for aid in self.agent_ids}
+        self.last_outcome = None
+        self.scheduler.reset()
         for aid in self.agent_ids:
             body = self.agents[aid]
             spawn = self.level.spawns[aid]
@@ -136,28 +147,20 @@ class Engine:
     def jump_selected(self) -> None:
         self.jump(self.selected_agent)
 
-    def step(self, dt: Optional[float] = None) -> None:
+    def step(self, dt: Optional[float] = None, active_agent: Optional[str] = None) -> None:
         if dt is None:
             dt = self.dt
         # Sync input state to bodies.
         for aid in self.agent_ids:
             st = self.inputs[aid]
             body = self.agents[aid]
-            body.input_left = st["left"]
-            body.input_right = st["right"]
+            body.input_left = bool(st.get("left", False))
+            body.input_right = bool(st.get("right", False))
             if st.get("jump"):
                 if body.grounded:
                     body.jump_requested = True
                 st["jump"] = False
                 body.input_jump = False
-        # Unselected agents remain horizontally stationary: force inputs off.
-        for aid in self.agent_ids:
-            if aid != self.selected_agent:
-                # They still obey gravity/collision; horizontal input zero.
-                self.agents[aid].input_left = False
-                self.agents[aid].input_right = False
-                self.inputs[aid]["left"] = False
-                self.inputs[aid]["right"] = False
 
         step_all(list(self.agents.values()), self.level, dt)
         self.tick_count += 1
@@ -204,7 +207,7 @@ class Engine:
         return len(self.exited) == len(self.agent_ids)
 
     def status(self) -> dict:
-        return {
+        status = {
             "scenario": self.scenario_name,
             "level": self.level_name,
             "level_id": self.level_id,
@@ -224,6 +227,16 @@ class Engine:
                 for aid in self.agent_ids
             },
         }
+        status["scheduler"] = {
+            "running": self.scheduler.running,
+            "paused": self.scheduler.paused,
+            "decision_count": self.scheduler.decision_count,
+            "current_agent": self.scheduler.active_agent,
+            "current_action": self.scheduler.current_action,
+        }
+        if self.last_outcome is not None:
+            status["last_outcome"] = self.last_outcome.to_dict() if hasattr(self.last_outcome, "to_dict") else self.last_outcome
+        return status
 
 
 # Compatibility aliases.

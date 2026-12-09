@@ -3,7 +3,6 @@
 import pygame as pg
 
 from .constants import VIEWPORT_HEIGHT, VIEWPORT_WIDTH
-from .level import Level
 
 
 BG = (23, 36, 37)
@@ -26,6 +25,8 @@ def run(engine):
         small = pg.font.Font(None, 16)
         title = pg.font.Font(None, 28)
 
+        scheduler = engine.scheduler
+        mode = "manual"  # manual or auto
         selected = engine.selected_agent
         accumulator = 0.0
         running = True
@@ -47,37 +48,66 @@ def run(engine):
                         i = ids.index(selected) if selected in ids else 0
                         engine.select_agent(ids[(i + 1) % len(ids)])
                         selected = engine.selected_agent
-                    elif ev.key in (pg.K_SPACE, pg.K_UP, pg.K_w):
-                        engine.jump(selected)
+                    elif ev.key == pg.K_m:
+                        if mode == "manual":
+                            mode = "auto"
+                            scheduler.start()
+                        else:
+                            mode = "manual"
+                            scheduler.pause()
+                    elif ev.key == pg.K_SPACE:
+                        if mode == "auto":
+                            if scheduler.running:
+                                scheduler.pause()
+                            else:
+                                scheduler.resume()
+                    elif ev.key == pg.K_n:
+                        if mode == "auto":
+                            scheduler.request_single_step()
+                            scheduler.resume()
+                        else:
+                            accumulator += engine.dt
+                    elif ev.key in (pg.K_UP, pg.K_w):
+                        if mode == "manual":
+                            engine.jump(selected)
                     elif ev.key == pg.K_r:
                         engine.reset()
+                        scheduler.reset()
+                        mode = "manual"
                     elif ev.key == pg.K_LEFT:
                         pass
-                elif ev.type == pg.VIDEORESIZE:
-                    pass
 
             keys = pg.key.get_pressed()
-            if selected in engine.agents:
+            if mode == "manual" and selected in engine.agents:
                 left = bool(keys[pg.K_LEFT] or keys[pg.K_a])
                 right = bool(keys[pg.K_RIGHT] or keys[pg.K_d])
                 engine.set_input(selected, left=left, right=right)
+                # clear others
+                for aid in engine.agent_ids:
+                    if aid != selected:
+                        engine.set_input(aid, left=False, right=False, jump=False)
 
             accumulator += dt
-            while accumulator >= engine.dt:
-                engine.step()
-                accumulator -= engine.dt
+            if mode == "manual":
+                while accumulator >= engine.dt:
+                    engine.step()
+                    accumulator -= engine.dt
+            else:
+                while accumulator >= engine.dt:
+                    scheduler.update(engine.dt)
+                    accumulator -= engine.dt
 
             # Draw.
             w, h = screen.get_size()
             level = engine.level
             world_w = level.world_width
-            world_h = level.world_height
-            # Camera follows selected agent.
-            if selected in engine.agents:
+            if mode == "manual" and selected in engine.agents:
                 ax = engine.agents[selected].x
-                cam_x = ax + engine.agents[selected].width / 2 - w / 2
+            elif scheduler.active_agent in engine.agents:
+                ax = engine.agents[scheduler.active_agent].x
             else:
-                cam_x = 0
+                ax = engine.agents[selected].x
+            cam_x = ax + engine.agents[selected].width / 2 - w / 2 if selected in engine.agents else 0
             cam_x = max(0.0, min(cam_x, max(0.0, world_w - w)))
             cam_y = 0.0
 
@@ -86,7 +116,6 @@ def run(engine):
             def to_screen(rx, ry):
                 return int(rx - cam_x), int(ry - cam_y)
 
-            # Solids.
             start_set = set(tuple(r) for r in level.start_terrain)
             dest_set = set(tuple(r) for r in level.destination_terrain)
             platform_set = set(tuple(r) for r in level.platforms)
@@ -101,15 +130,12 @@ def run(engine):
                 elif tuple(rect) in platform_set:
                     color = PLATFORM
                 pg.draw.rect(screen, color, (sx, sy, int(rw), int(rh)))
-                # Boundary outline.
                 pg.draw.rect(screen, (60, 70, 62), (sx, sy, int(rw), int(rh)), 1)
 
-            # Exit region.
             ex, ey, ew, eh = level.exit_region
             sx, sy = to_screen(ex, ey)
             pg.draw.rect(screen, EXIT_COLOR, (sx, sy, int(ew), int(eh)), 2)
 
-            # Agents.
             for aid in engine.agent_ids:
                 body = engine.agents[aid]
                 if body.exited:
@@ -122,32 +148,34 @@ def run(engine):
                 label = small.render(body.name, True, TEXT)
                 screen.blit(label, (bx, by - 16))
 
-            # Fall boundary line.
             fy = level.fall_boundary - cam_y
             pg.draw.line(screen, (180, 80, 80), (0, int(fy)), (w, int(fy)), 1)
 
-            # HUD.
             screen.blit(title.render(f"{engine.scenario_name} - {engine.level_name}", True, TEXT), (10, 8))
-            status = f"Selected: {engine.agents[selected].name if selected in engine.agents else selected}   Tick: {engine.tick_count}   Exited: {len(engine.exited)}/{len(engine.agent_ids)}"
+            status = f"Mode: {mode}   Selected: {engine.agents[selected].name if selected in engine.agents else selected}   Tick: {engine.tick_count}   Exited: {len(engine.exited)}/{len(engine.agent_ids)}"
             screen.blit(small.render(status, True, DIM), (10, 36))
+            sched = f"Sched: {'RUN' if scheduler.running else 'PAUSE'}   Decisions: {scheduler.decision_count}   Current: {scheduler.active_agent or '-'}   Action: {scheduler.current_action}"
+            screen.blit(small.render(sched, True, DIM), (10, 52))
             if selected in engine.agents:
                 b = engine.agents[selected]
                 info = f"pos=({b.x:.1f},{b.y:.1f}) vel=({b.vx:.1f},{b.vy:.1f}) grounded={b.grounded}"
-                screen.blit(small.render(info, True, DIM), (10, 52))
-            controls = "Arrows/A-D move selected  Space/Up/W jump  1/2/3/Tab select  R reset  Esc quit"
+                screen.blit(small.render(info, True, DIM), (10, 68))
+            if engine.last_outcome is not None:
+                lo = engine.last_outcome
+                d = lo.to_dict() if hasattr(lo, "to_dict") else lo
+                outcome_text = f"Last: {d.get('agent')} {d.get('status')} actual={d.get('actual_displacement'):.1f}"
+                screen.blit(small.render(outcome_text, True, DIM), (10, 84))
+            controls = "M auto/manual  Space pause/resume  N single step  Arrows/A-D manual  Up/W jump  R reset  Esc quit"
             screen.blit(small.render(controls, True, DIM), (10, h - 20))
 
             if engine.completed:
                 msg = small.render("LEVEL COMPLETE", True, EXIT_COLOR)
                 screen.blit(msg, (w // 2 - msg.get_width() // 2, h // 2))
+            if engine.failed:
+                msg = small.render("FAILED (out of bounds)", True, (220, 100, 100))
+                screen.blit(msg, (w // 2 - msg.get_width() // 2, h // 2))
 
             pg.display.flip()
 
-        # Keep engine not running.
     finally:
         pg.quit()
-
-
-# Alias
-def run_viewer(engine):
-    run(engine)

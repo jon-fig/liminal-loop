@@ -22,6 +22,10 @@ AIR_CONTROL = 1.0           # horizontal control while airborne (1 = full)
 # Lower world boundary: an agent whose bottom edge crosses this y is out of bounds.
 FALL_BOUNDARY = 620.0
 
+# Action distance limits (world pixels).
+MAX_WALK_DISTANCE = 300.0
+MAX_JUMP_DISTANCE = 300.0
+
 # Camera / viewport defaults.
 VIEWPORT_WIDTH = 640
 VIEWPORT_HEIGHT = 480
