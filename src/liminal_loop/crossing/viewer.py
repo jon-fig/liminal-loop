@@ -31,6 +31,8 @@ def run(engine):
         accumulator = 0.0
         running = True
         show_diag = False
+        text_input = ""
+        text_mode = False
         while running:
             dt = clock.tick(60) / 1000.0
             for ev in pg.event.get():
@@ -80,6 +82,24 @@ def run(engine):
                         mode = "manual"
                     elif ev.key == pg.K_i:
                         show_diag = not show_diag
+                    elif ev.key == pg.K_t:
+                        text_mode = not text_mode
+                        text_input = ""
+                    elif text_mode:
+                        if ev.key == pg.K_RETURN:
+                            if text_input.strip():
+                                engine.send_overseer_message(text_input.strip())
+                            text_input = ""
+                            text_mode = False
+                        elif ev.key == pg.K_ESCAPE:
+                            text_input = ""
+                            text_mode = False
+                        elif ev.key == pg.K_BACKSPACE:
+                            text_input = text_input[:-1]
+                        else:
+                            ch = ev.unicode
+                            if ch and ch.isprintable() and len(text_input) < 400:
+                                text_input += ch
                     elif ev.key == pg.K_LEFT:
                         pass
 
@@ -196,8 +216,34 @@ def run(engine):
             if engine.reset_pending:
                 msg = small.render(f"Team restarting (attempt {engine.attempt_number})...", True, (220, 100, 100))
                 screen.blit(msg, (w // 2 - msg.get_width() // 2, h // 2 - 20))
+            # Waiting status.
+            if getattr(scheduler, "pending", None) is not None:
+                pa = getattr(scheduler, "pending_agent", None) or "agent"
+                wait_text = f"Waiting for {pa} LLM response..."
+                screen.blit(small.render(wait_text, True, (220, 180, 100)), (10, 132))
+            # Token stats.
+            try:
+                llm = engine.status().get("llm", {})
+                tstat = (f"LLM req={llm.get('requests',0)} ok={llm.get('successful',0)} "
+                         f"tok={llm.get('total_tokens',0)}")
+                screen.blit(small.render(tstat, True, DIM), (10, 148))
+            except Exception:
+                pass
+            # Conversation feed.
+            conv_y = 164
+            msgs = list(engine.conversation)[-5:]
+            for i, m in enumerate(msgs):
+                sender = m.get("sender", "?")
+                text = m.get("text", m.get("content", ""))
+                line = f"{sender}: {text}"
+                if len(line) > 80:
+                    line = line[:77] + "..."
+                screen.blit(small.render(line, True, DIM), (10, conv_y + i * 14))
+            if text_mode:
+                prompt = small.render(f"Overseer> {text_input}", True, TEXT)
+                screen.blit(prompt, (10, h - 40))
             controls = ("M auto/manual  Space pause/resume  N single step  Arrows/A-D manual  Up/W jump  "
-                        "R restart attempt  Shift+R new session  I diagnostics  Esc quit")
+                        "R restart attempt  Shift+R new session  I diagnostics  T overseer text  Esc quit")
             screen.blit(small.render(controls, True, DIM), (10, h - 20))
 
             if engine.completed:

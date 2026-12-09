@@ -1,6 +1,7 @@
 """Structured observations for The Crossing."""
 
 from .constants import (
+    COMMUNICATION_HISTORY_LIMIT,
     AGENT_HEIGHT,
     AGENT_WIDTH,
     GRAVITY,
@@ -87,4 +88,13 @@ def build_observation(engine, agent_id, last_outcome=None):
     if last_outcome is not None:
         obs["last_outcome"] = (last_outcome.to_dict() if hasattr(last_outcome, "to_dict")
                                else last_outcome)
+    try:
+        conv = list(getattr(engine, "conversation", []) or [])
+    except Exception:
+        conv = []
+    recent_comm = conv[-COMMUNICATION_HISTORY_LIMIT:]
+    obs["recent_messages"] = recent_comm
+    obs["communication"] = recent_comm
+    obs["messages"] = recent_comm
+    obs["conversation"] = recent_comm
     return obs

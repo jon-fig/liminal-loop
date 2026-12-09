@@ -4,7 +4,9 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
-from .constants import AGENT_COLORS, AGENT_NAMES, RESET_PRESENTATION_DELAY
+from .constants import (AGENT_COLORS, AGENT_NAMES, RESET_PRESENTATION_DELAY,
+                        COMMUNICATION_HISTORY_LIMIT, MAX_MESSAGE_LENGTH,
+                        MAX_SPEECH_LENGTH)
 from .controller import OfflineController
 from .level import Level, load_level, validate_level
 from .memory import (
@@ -90,6 +92,13 @@ class Engine:
         # Alias expected by some consumers.
         self.memory = self.agent_memories
 
+        # Shared communication channel (bounded).
+        self.conversation = deque(maxlen=COMMUNICATION_HISTORY_LIMIT)
+        self.messages = self.conversation
+        self.communication = self.conversation
+        self.communication_limit = COMMUNICATION_HISTORY_LIMIT
+        self.max_message_length = MAX_MESSAGE_LENGTH
+
         self._restore_physical(initial=True)
 
     # Aliases for convenience / compatibility.
@@ -161,11 +170,19 @@ class Engine:
         if not self._attempt_finalized and self.attempt_status == STATUS_IN_PROGRESS:
             # Record as a manual restart of the in-progress attempt.
             self._finalize_attempt(STATUS_RESTARTED, manual=True)
+        ended_attempt = self.attempt_number
         self._restore_physical()
         self.attempt_number += 1
         self.attempt_status = STATUS_IN_PROGRESS
         self._attempt_finalized = False
         self.reset_pending = False
+        self.reset_timer = 0.0
+        try:
+            self.add_message("system", f"Attempt {ended_attempt} restarted manually. "
+                                      f"All participants have returned to their starting positions.",
+                             attempt=ended_attempt, kind="manual_reset")
+        except Exception:
+            pass
         self.reset_timer = 0.0
         self.scheduler.index = 0
 
@@ -183,6 +200,12 @@ class Engine:
         self.memory = self.agent_memories
         self.attempt_history = []
         self.failure_records = []
+        try:
+            self.conversation.clear()
+        except Exception:
+            self.conversation = deque(maxlen=COMMUNICATION_HISTORY_LIMIT)
+            self.messages = self.conversation
+            self.communication = self.conversation
         self.last_failure_record = None
         self.total_decisions = 0
         self.total_ticks = 0
@@ -313,6 +336,16 @@ class Engine:
             if len(self.failure_records) > DETAILED_ATTEMPT_RECORDS:
                 self.failure_records.pop(0)
 
+            # Shared system event for the reset (communication persists across resets).
+            try:
+                name = AGENT_NAMES.get(failed_agent, failed_agent)
+            except Exception:
+                name = failed_agent
+            system_text = (f"Attempt {fr.attempt_number} ended when {name} fell out of bounds. "
+                           f"All participants have returned to their starting positions.")
+            self.add_message("system", system_text, attempt=fr.attempt_number,
+                             decision=fr.decision_number, kind="reset")
+
             # Restore physical state.
             self._restore_physical()
             self.attempt_number += 1
@@ -328,6 +361,44 @@ class Engine:
             return True
         finally:
             self._resetting = False
+
+    def add_message(self, sender, text, recipient=None, attempt=None, decision=None,
+                    tick=None, kind=None, **kwargs):
+        if text is None:
+            return None
+        text = str(text).strip()
+        if not text:
+            return None
+        if len(text) > self.max_message_length:
+            text = text[:self.max_message_length]
+        msg = {
+            "sender": sender,
+            "text": text,
+            "content": text,
+            "message": text,
+            "recipient": recipient,
+            "attempt": (attempt if attempt is not None else self.attempt_number),
+            "decision": (decision if decision is not None else self.total_decisions),
+            "tick": (tick if tick is not None else self.tick_count),
+            "kind": kind or "speech",
+        }
+        msg.update(kwargs)
+        self.conversation.append(msg)
+        return msg
+
+    # Aliases for communication.
+    add_communication_message = add_message
+    record_message = add_message
+    send_message = add_message
+    post_message = add_message
+
+    def send_overseer_message(self, text, recipient=None, **kwargs):
+        return self.add_message("overseer", text, recipient=recipient, kind="overseer", **kwargs)
+
+    # Aliases.
+    overseer_message = send_overseer_message
+    add_overseer_message = send_overseer_message
+    submit_overseer_message = send_overseer_message
 
     def select_agent(self, agent_id: str) -> None:
         if agent_id in self.agents:
@@ -506,6 +577,41 @@ class Engine:
             }
             for aid in self.agent_ids
         }
+        status["communication"] = list(self.conversation)
+        status["recent_messages"] = list(self.conversation)
+        # LLM/token accounting (best-effort).
+        try:
+            controllers = getattr(self.scheduler, "controllers", {}) or {}
+            reqs = succ = failed = retries = 0
+            inp = out = total = 0
+            per_agent = {}
+            latencies = []
+            for aid, c in controllers.items():
+                d = c.diagnostics() if hasattr(c, "diagnostics") else {}
+                per_agent[aid] = d
+                reqs += int(d.get("requests", 0) or 0)
+                succ += int(d.get("successful", 0) or 0)
+                failed += int(d.get("failed", 0) or 0)
+                inp += int(d.get("input_tokens", 0) or 0)
+                out += int(d.get("output_tokens", 0) or 0)
+                total += int(d.get("total_tokens", 0) or 0)
+                if d.get("latency") is not None:
+                    latencies.append(d.get("latency"))
+            status["llm"] = {
+                "requests": reqs,
+                "successful": succ,
+                "failed": failed,
+                "input_tokens": inp,
+                "output_tokens": out,
+                "total_tokens": total,
+                "per_agent": per_agent,
+            }
+            status["usage"] = status["llm"]
+        except Exception:
+            status["llm"] = {"requests": 0, "successful": 0, "failed": 0,
+                            "input_tokens": 0, "output_tokens": 0, "total_tokens": 0,
+                            "per_agent": {}}
+            status["usage"] = status["llm"]
         return status
 
 

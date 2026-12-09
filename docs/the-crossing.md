@@ -126,3 +126,34 @@ Runs autonomous decisions and prints JSON status.
 - No disk-persistent memory or save/load.
 - No additional levels, moving platforms, or hazards.
 - Placeholder rectangles only.
+## Round 4: LLM integration and inter-agent communication
+
+### LLM controller
+
+- `crossing/llm_controller.py` provides `CrossingLLMController`, reusing `Settings`, `GroqProvider`, `RequestGate`, and `Diagnostics` from `llm/`.
+- Decisions are async and pass through the existing validator/executor/physics pipeline.
+- Optional `speech` supported in walk, jump, and idle actions.
+- Platform-specific system prompt includes identity/personality, coordinate system, objective, actions, limits, jump physics, pit consequences, resets, memory, communication, and JSON response format.
+
+### Communication
+
+- Bounded shared conversation channel on `Engine.conversation` (default 8 messages).
+- Speech becomes visible when the action is accepted.
+- Overseer messages via `Engine.send_overseer_message` (keyboard `T` in viewer).
+- Reset system events recorded; full session restart clears history.
+
+### Scheduling
+
+- Crossing scheduler supports non-blocking async LLM requests, stale cancellation, and pending-request polling in both headless and graphical modes.
+
+### Headless LLM
+
+```sh
+CONTROLLER_MODE=llm liminal-loop --scenario crossing --headless 100
+```
+
+Offline default remains:
+
+```sh
+liminal-loop --scenario crossing --headless 100
+```

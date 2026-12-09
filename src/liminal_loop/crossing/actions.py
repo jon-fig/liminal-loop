@@ -11,6 +11,9 @@ from .constants import (
     MOVE_SPEED,
 )
 from .level import Level
+import json
+import math
+import re
 
 
 # Centralized configurable limits.
@@ -19,6 +22,7 @@ MAX_WALK_DISTANCE = 300.0
 MAX_JUMP_DISTANCE = 300.0
 IDLE_DURATION_TICKS = 30
 MAX_ACTION_TICKS = 180
+MAX_SPEECH_LENGTH = 400
 
 
 def is_finite_number(value: Any) -> bool:
@@ -85,9 +89,17 @@ def validate_action(action: Any, agent_id: str, engine: Any) -> Tuple[bool, Opti
         return False, None, "scenario_completed"
 
     if action_type == "idle":
-        if len(action) != 1:
+        if not set(action.keys()).issubset({"action", "speech"}):
             return False, None, "unexpected_parameters"
-        return True, {"action": "idle"}, None
+        speech = None
+        if "speech" in action:
+            speech = action.get("speech")
+            if not isinstance(speech, str) or len(speech) > MAX_SPEECH_LENGTH:
+                return False, None, "invalid_speech"
+        normalized = {"action": "idle"}
+        if "speech" in action:
+            normalized["speech"] = speech
+        return True, normalized, None
 
     direction = action.get("direction")
     distance = action.get("distance")
@@ -96,15 +108,27 @@ def validate_action(action: Any, agent_id: str, engine: Any) -> Tuple[bool, Opti
     distance = float(distance)
 
     if action_type == "walk":
+        if not set(action.keys()).issubset({"action", "direction", "distance", "speech"}):
+            return False, None, "unexpected_parameters"
         if direction not in ("left", "right"):
             return False, None, "invalid_direction"
         if abs(distance) < MIN_ACTION_DISTANCE or abs(distance) > MAX_WALK_DISTANCE:
             return False, None, "distance_out_of_range"
+        speech = None
+        if "speech" in action:
+            speech = action.get("speech")
+            if not isinstance(speech, str) or len(speech) > MAX_SPEECH_LENGTH:
+                return False, None, "invalid_speech"
         # Distance sign follows direction; normalize magnitude.
         mag = abs(distance)
-        return True, {"action": "walk", "direction": direction, "distance": mag}, None
+        normalized = {"action": "walk", "direction": direction, "distance": mag}
+        if "speech" in action:
+            normalized["speech"] = speech
+        return True, normalized, None
 
     if action_type == "jump":
+        if not set(action.keys()).issubset({"action", "direction", "distance", "speech"}):
+            return False, None, "unexpected_parameters"
         if direction not in ("left", "right", "none"):
             return False, None, "invalid_direction"
         if abs(distance) > MAX_JUMP_DISTANCE:
@@ -113,8 +137,16 @@ def validate_action(action: Any, agent_id: str, engine: Any) -> Tuple[bool, Opti
             return False, None, "invalid_direction_distance_combination"
         if not body.grounded:
             return False, None, "jump_requires_grounded"
+        speech = None
+        if "speech" in action:
+            speech = action.get("speech")
+            if not isinstance(speech, str) or len(speech) > MAX_SPEECH_LENGTH:
+                return False, None, "invalid_speech"
         mag = abs(distance)
-        return True, {"action": "jump", "direction": direction, "distance": mag}, None
+        normalized = {"action": "jump", "direction": direction, "distance": mag}
+        if "speech" in action:
+            normalized["speech"] = speech
+        return True, normalized, None
 
     return False, None, "unsupported_action"
 
@@ -271,3 +303,97 @@ class ActionExecutor:
             return self._finish("completed")
 
         return None
+
+def _is_finite_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _valid_crossing_action(action):
+    if not isinstance(action, dict):
+        return False
+    action_type = action.get("action")
+    if action_type not in ("walk", "jump", "idle"):
+        return False
+    if "speech" in action:
+        speech = action.get("speech")
+        if not isinstance(speech, str) or len(speech) > MAX_SPEECH_LENGTH:
+            return False
+    if action_type == "idle":
+        if not set(action.keys()).issubset({"action", "speech"}):
+            return False
+        return True
+    direction = action.get("direction")
+    distance = action.get("distance")
+    if not _is_finite_number(distance):
+        return False
+    if action_type == "walk":
+        if not set(action.keys()).issubset({"action", "direction", "distance", "speech"}):
+            return False
+        if direction not in ("left", "right"):
+            return False
+        if abs(distance) < MIN_ACTION_DISTANCE or abs(distance) > MAX_WALK_DISTANCE:
+            return False
+        return True
+    if action_type == "jump":
+        if not set(action.keys()).issubset({"action", "direction", "distance", "speech"}):
+            return False
+        if direction not in ("left", "right", "none"):
+            return False
+        if abs(distance) > MAX_JUMP_DISTANCE:
+            return False
+        if direction == "none" and distance != 0:
+            return False
+        return True
+    return False
+
+
+def parse_crossing_action(content, secret="", wrapped=False):
+    if not isinstance(content, str) or len(content) > 8192:
+        raise ValueError("invalid content")
+    text = content.strip()
+    if text.startswith("```") and text.endswith("```") and len(text.splitlines()) >= 3:
+        content = "\n".join(text.splitlines()[1:-1])
+    def unique_keys(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("duplicate keys")
+        return result
+    try:
+        action = json.loads(content, object_pairs_hook=unique_keys)
+    except (ValueError, RecursionError):
+        raise ValueError("invalid json")
+    if wrapped and isinstance(action, dict) and set(action) == {"proposal"}:
+        action = action["proposal"]
+        if not isinstance(action, dict):
+            raise ValueError("invalid proposal")
+    elif wrapped:
+        raise ValueError("invalid envelope")
+    if not _valid_crossing_action(action):
+        raise ValueError("invalid action")
+    for value in (action.get("speech", ""),):
+        if isinstance(value, str):
+            if any((ord(c) < 32 and c not in "\n\t") or 0xd800 <= ord(c) <= 0xdfff for c in value):
+                raise ValueError("invalid speech")
+    decoded = json.dumps(action, ensure_ascii=False)
+    if secret and secret in decoded:
+        raise ValueError("credential leak")
+    if re.search(r"authorization\s*:|bearer\s+\S+|gsk_[A-Za-z0-9]+", decoded, re.I):
+        raise ValueError("credential leak")
+    return action
+
+
+# DecisionError-compatible alias for llm controller.
+try:
+    from ..simulation.controller import DecisionError
+except Exception:
+    class DecisionError(Exception):
+        pass
+
+def parse_action(content, secret="", wrapped=False):
+    # Reuse crossing parser; raise DecisionError for compatibility with llm controller.
+    try:
+        return parse_crossing_action(content, secret, wrapped)
+    except Exception as exc:
+        raise DecisionError(str(exc))
+
+parse_llm_action = parse_crossing_action

@@ -18,6 +18,20 @@ def main():
         from .crossing.engine import Engine as CrossingEngine
         engine = CrossingEngine()
         try:
+            settings = Settings.load()
+        except ValueError as exc:
+            # Crossing can run offline without provider config.
+            settings = None
+        if settings is not None and settings.mode == "llm":
+            try:
+                from .crossing.llm_controller import crossing_llm_controllers
+                controllers = crossing_llm_controllers(settings, engine.agent_ids)
+                engine.controllers.update(controllers)
+                for aid, c in controllers.items():
+                    engine.scheduler.set_controller(aid, c)
+            except ValueError as exc:
+                parser.error(str(exc))
+        try:
             if args.headless is not None:
                 # Run autonomous decisions until limit/completion/failure.
                 limit = args.headless if args.headless > 0 else 1000

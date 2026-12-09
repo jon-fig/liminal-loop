@@ -1,6 +1,9 @@
 """Deterministic round-robin decision scheduler for The Crossing."""
 
-from .actions import validate_action, ActionExecutor
+import asyncio
+import inspect
+
+from .actions import validate_action, ActionExecutor, ActionOutcome
 from .controller import Controller
 from .observation import build_observation
 
@@ -12,7 +15,6 @@ class CrossingScheduler:
         self.order = [a for a in self.order if a in engine.agents]
         self.controller_factory = controller_factory or (lambda aid: None)
         self.controllers = {aid: self.controller_factory(aid) for aid in engine.agents}
-        # Allow engine-level controllers dict.
         if hasattr(engine, "controllers"):
             for aid, c in engine.controllers.items():
                 self.controllers[aid] = c
@@ -31,7 +33,17 @@ class CrossingScheduler:
         self.engine.last_outcomes = self.last_outcomes
         self.engine.last_outcome = None
 
+        # Async request state.
+        self.pending = None
+        self.pending_agent = None
+        self.pending_observation = None
+        self.discard = False
+        self.loop = None
+        self.error = None
+
     def set_controller(self, agent_id, controller):
+        if self.pending is not None and self.pending_agent == agent_id:
+            self.cancel_pending()
         self.controllers[agent_id] = controller
 
     def _next_agent(self):
@@ -46,6 +58,19 @@ class CrossingScheduler:
             return aid, idx
         return None, None
 
+    def _get_loop(self):
+        if self.loop is None:
+            self.loop = asyncio.new_event_loop()
+        return self.loop
+
+    def cancel_pending(self):
+        if self.pending is not None:
+            self.discard = True
+            try:
+                self.pending.cancel()
+            except Exception:
+                pass
+
     def start(self):
         self.running = True
         self.paused = False
@@ -55,6 +80,7 @@ class CrossingScheduler:
         self.running = False
         self.paused = True
         self.single_step = False
+        self.cancel_pending()
 
     def resume(self):
         if self.engine.failed or self.engine.completed or self.engine.reset_pending:
@@ -78,8 +104,12 @@ class CrossingScheduler:
             self.last_outcomes[aid] = None
         self.engine.last_outcome = None
         self.index = 0
-        # Attempt-specific decision count resets.
         self.decision_count = 0
+        self.error = None
+        self.pending = None
+        self.pending_agent = None
+        self.pending_observation = None
+        self.discard = False
 
     def _sync_stats(self):
         self.decision_count = self.engine.total_decisions
@@ -89,7 +119,6 @@ class CrossingScheduler:
         self.last_outcomes[aid] = outcome
         self.engine.last_outcome = outcome
         self.engine.last_outcomes[aid] = outcome
-        # Memory update.
         mem = getattr(self.engine, "agent_memories", {}).get(aid)
         if mem is not None:
             compact = outcome.to_dict() if hasattr(outcome, "to_dict") else outcome
@@ -108,7 +137,6 @@ class CrossingScheduler:
                     mem.significant_movements.append(compact)
                 except Exception:
                     pass
-        # Session/attempt stats.
         self.engine.total_decisions += 1
         self.engine.decisions_this_attempt += 1
         self.decision_count += 1
@@ -122,71 +150,169 @@ class CrossingScheduler:
         self.completed = False
         self.pause()
 
-    def step_decision(self):
-        """Blocking: execute one full agent decision; return (agent, outcome) or None."""
-        if self.engine.failed or self.engine.completed:
-            return None
-        if self.engine.reset_pending:
-            return None
-        aid, idx = self._next_agent()
-        if aid is None:
-            return None
-        self.index = idx
-        controller = self.controllers.get(aid)
-        if controller is None:
-            from .controller import OfflineController
-            controller = OfflineController()
-            self.controllers[aid] = controller
-        obs = build_observation(self.engine, aid, self.last_outcomes.get(aid))
-        action = controller.decide(obs)
+    def _make_rejected_outcome(self, aid, action, reason):
+        body = self.engine.agents[aid]
+        return ActionOutcome(
+            agent=aid, action=action if isinstance(action, dict) else {"action": str(action)},
+            valid=False, status="rejected", start_position=(body.x, body.y),
+            end_position=(body.x, body.y), requested_displacement=0.0,
+            actual_displacement=0.0, ticks=0, grounded=body.grounded,
+            collision=False, exited=body.exited, out_of_bounds=body.out_of_bounds,
+            reason=reason,
+        )
+
+    def _validate_and_prepare(self, aid, action, obs):
         ok, normalized, reason = validate_action(action, aid, self.engine)
         if not ok:
-            body = self.engine.agents[aid]
-            from .actions import ActionOutcome
-            outcome = ActionOutcome(
-                agent=aid, action=action if isinstance(action, dict) else {"action": str(action)},
-                valid=False, status="rejected", start_position=(body.x, body.y),
-                end_position=(body.x, body.y), requested_displacement=0.0,
-                actual_displacement=0.0, ticks=0, grounded=body.grounded,
-                collision=False, exited=body.exited, out_of_bounds=body.out_of_bounds,
-                reason=reason,
-            )
+            outcome = self._make_rejected_outcome(aid, action, reason)
             self._record(aid, outcome)
             self.index = (self.index + 1) % len(self.order)
             if outcome.out_of_bounds:
                 self.engine.trigger_shared_reset(aid, outcome,
                                                 decision_number=self.engine.total_decisions)
                 self._reset_for_new_attempt()
-            return aid, outcome
-
+            if self.engine.completed:
+                self.completed = True
+                self.pause()
+            return ("rejected", aid, outcome)
+        # Speech becomes visible when accepted.
+        if isinstance(normalized, dict) and normalized.get("speech"):
+            try:
+                self.engine.add_message(aid, normalized.get("speech"),
+                                       attempt=self.engine.attempt_number,
+                                       decision=self.engine.total_decisions + 1,
+                                       kind="speech")
+            except Exception:
+                pass
         self.current_action = normalized
         executor = ActionExecutor(self.engine, aid, normalized)
         self.active_executor = executor
         self.active_agent = aid
-        # Run to completion.
-        while not executor.done:
-            out = executor.step()
-            if out is not None:
-                break
-        outcome = executor.outcome
-        self.active_executor = None
-        self.active_agent = None
-        self.current_action = None
-        self._record(aid, outcome)
-        self.index = (self.index + 1) % len(self.order)
+        return ("accepted", aid, None)
 
-        # Failure/completion handling.
-        if outcome.out_of_bounds:
-            self.engine.trigger_shared_reset(aid, outcome,
-                                            decision_number=self.engine.total_decisions)
-            self._reset_for_new_attempt()
-        if self.engine.completed:
-            self.completed = True
+    def _start_pending(self, aid, obs, awaitable):
+        loop = self._get_loop()
+        self.pending_observation = obs
+        self.pending_agent = aid
+        self.pending = loop.create_task(awaitable)
+
+    def _poll(self, block=False):
+        if self.pending is None:
+            return None
+        task = self.pending
+        loop = self._get_loop()
+        if block and not task.done():
+            try:
+                loop.run_until_complete(task)
+            except Exception:
+                pass
+        if not task.done():
+            return None
+        agent = self.pending_agent
+        self.pending = None
+        self.pending_agent = None
+        obs = self.pending_observation
+        self.pending_observation = None
+        if self.discard or task.cancelled():
+            if not task.cancelled():
+                try:
+                    task.result()
+                except Exception:
+                    pass
+            self.discard = False
+            return ("cancelled", agent, None)
+        try:
+            action = task.result()
+        except Exception as exc:
+            from .actions import DecisionError as DE
+            from ..llm.provider import DecisionError as PDE
+            if isinstance(exc, (DE, PDE, Exception)):
+                pass
+            self.error = str(exc)
             self.pause()
-        return aid, outcome
+            return ("error", agent, None)
+        res = self._validate_and_prepare(agent, action, obs)
+        return res
+
+    def step_decision(self):
+        """Blocking: execute one full agent decision; return (agent, outcome) or None."""
+        while True:
+            if self.engine.failed or self.engine.completed:
+                if self.engine.completed and not self.completed:
+                    self.completed = True
+                return None
+            if self.engine.reset_pending:
+                self.engine.reset_pending = False
+                self.engine.reset_timer = 0.0
+                continue
+            if self.error:
+                return None
+            if self.active_executor is not None:
+                aid = self.active_agent
+                while not self.active_executor.done:
+                    out = self.active_executor.step()
+                    if out is not None:
+                        self._record(aid, out)
+                        self.active_executor = None
+                        self.active_agent = None
+                        self.current_action = None
+                        self.index = (self.index + 1) % len(self.order)
+                        if out.out_of_bounds:
+                            self.engine.trigger_shared_reset(aid, out,
+                                                            decision_number=self.engine.total_decisions)
+                            self._reset_for_new_attempt()
+                        if self.engine.completed:
+                            self.completed = True
+                            self.pause()
+                        return aid, out
+                continue
+            if self.pending is not None:
+                res = self._poll(block=True)
+                if res is None:
+                    continue
+                if res[0] in ("cancelled", "error"):
+                    return None
+                if res[0] == "rejected":
+                    aid, outcome = res[1], res[2]
+                    if self.engine.completed:
+                        self.completed = True
+                        self.pause()
+                    return aid, outcome
+                if res[0] == "accepted":
+                    continue
+            aid, idx = self._next_agent()
+            if aid is None:
+                if self.engine.completed:
+                    self.completed = True
+                self.pause()
+                return None
+            self.index = idx
+            controller = self.controllers.get(aid)
+            if controller is None:
+                from .controller import OfflineController
+                controller = OfflineController()
+                self.controllers[aid] = controller
+            obs = build_observation(self.engine, aid, self.last_outcomes.get(aid))
+            try:
+                action_or_await = controller.decide(obs)
+            except Exception as exc:
+                self.error = str(exc)
+                self.pause()
+                return None
+            if inspect.isawaitable(action_or_await):
+                self._start_pending(aid, obs, action_or_await)
+                continue
+            res = self._validate_and_prepare(aid, action_or_await, obs)
+            if res[0] == "rejected":
+                aid, outcome = res[1], res[2]
+                if self.engine.completed:
+                    self.completed = True
+                    self.pause()
+                return aid, outcome
+            continue
 
     def update(self, dt):
-        """Incremental update for graphical mode (one tick per call approx)."""
+        """Incremental update for graphical mode."""
         if self.paused and not self.single_step:
             return None
         if self.engine.failed or self.engine.completed:
@@ -195,7 +321,6 @@ class CrossingScheduler:
         if self.engine.reset_pending:
             return None
 
-        # If active executor, advance one tick.
         if self.active_executor is not None:
             out = self.active_executor.step()
             if out is not None:
@@ -217,7 +342,42 @@ class CrossingScheduler:
                     self.pause()
             return out
 
-        # Start new decision.
+        if self.pending is not None:
+            res = self._poll(block=False)
+            if res is None:
+                return None
+            if res[0] in ("cancelled", "error"):
+                if self.single_step:
+                    self.single_step = False
+                    self.pause()
+                return None
+            if res[0] == "rejected":
+                outcome = res[2]
+                if self.single_step:
+                    self.single_step = False
+                    self.pause()
+                return outcome
+            if res[0] == "accepted":
+                out = self.active_executor.step()
+                if out is not None:
+                    aid = self.active_agent
+                    self._record(aid, out)
+                    self.active_executor = None
+                    self.active_agent = None
+                    self.current_action = None
+                    self.index = (self.index + 1) % len(self.order)
+                    if out.out_of_bounds:
+                        self.engine.trigger_shared_reset(aid, out,
+                                                        decision_number=self.engine.total_decisions)
+                        self._reset_for_new_attempt()
+                    if self.engine.completed:
+                        self.completed = True
+                        self.pause()
+                    if self.single_step:
+                        self.single_step = False
+                        self.pause()
+                return out
+
         aid, idx = self._next_agent()
         if aid is None:
             if self.engine.completed:
@@ -231,43 +391,32 @@ class CrossingScheduler:
             controller = OfflineController()
             self.controllers[aid] = controller
         obs = build_observation(self.engine, aid, self.last_outcomes.get(aid))
-        action = controller.decide(obs)
-        ok, normalized, reason = validate_action(action, aid, self.engine)
-        if not ok:
-            body = self.engine.agents[aid]
-            from .actions import ActionOutcome
-            outcome = ActionOutcome(
-                agent=aid, action=action if isinstance(action, dict) else {"action": str(action)},
-                valid=False, status="rejected", start_position=(body.x, body.y),
-                end_position=(body.x, body.y), requested_displacement=0.0,
-                actual_displacement=0.0, ticks=0, grounded=body.grounded,
-                collision=False, exited=body.exited, out_of_bounds=body.out_of_bounds,
-                reason=reason,
-            )
-            self._record(aid, outcome)
-            self.index = (self.index + 1) % len(self.order)
-            if outcome.out_of_bounds:
-                self.engine.trigger_shared_reset(aid, outcome,
-                                                decision_number=self.engine.total_decisions)
-                self._reset_for_new_attempt()
+        try:
+            action_or_await = controller.decide(obs)
+        except Exception as exc:
+            self.error = str(exc)
+            self.pause()
+            return None
+        if inspect.isawaitable(action_or_await):
+            self._start_pending(aid, obs, action_or_await)
+            return None
+        res = self._validate_and_prepare(aid, action_or_await, obs)
+        if res[0] == "rejected":
+            outcome = res[2]
             if self.single_step:
                 self.single_step = False
                 self.pause()
             return outcome
-
-        self.current_action = normalized
-        self.active_executor = ActionExecutor(self.engine, aid, normalized)
-        self.active_agent = aid
-        # Advance one tick immediately.
         out = self.active_executor.step()
         if out is not None:
-            self._record(aid, out)
+            aid2 = self.active_agent
+            self._record(aid2, out)
             self.active_executor = None
             self.active_agent = None
             self.current_action = None
             self.index = (self.index + 1) % len(self.order)
             if out.out_of_bounds:
-                self.engine.trigger_shared_reset(aid, out,
+                self.engine.trigger_shared_reset(aid2, out,
                                                 decision_number=self.engine.total_decisions)
                 self._reset_for_new_attempt()
             if self.engine.completed:
@@ -290,10 +439,12 @@ class CrossingScheduler:
             if self.engine.attempt_number > max_attempts:
                 self.engine.termination_reason = "max_attempts_reached"
                 break
+            if self.error:
+                self.engine.termination_reason = "controller_error"
+                break
             r = self.step_decision()
             if r is None:
                 if self.engine.reset_pending:
-                    # Should not happen in headless; force clear.
                     self.engine.reset_pending = False
                     self.engine.reset_timer = 0.0
                     continue
