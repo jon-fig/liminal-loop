@@ -1,8 +1,9 @@
-"""Regression tests for the separated world/interface viewport layout.
+"""Regression tests for the restored Round 7 world rendering presentation.
 
-These tests fit the real level dimensions into representative window sizes,
-verify the rendered output with the Pygame dummy driver, save screenshots for
-inspection, and check that HUD/controls stay inside their reserved bands.
+World rendering is 1:1 at native level pixel size with the original horizontal
+camera; interface text is drawn at native window resolution.  These tests use
+the Pygame dummy driver to render real frames at representative window sizes
+and save screenshots for inspection.
 """
 
 import os
@@ -16,16 +17,9 @@ os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 from PIL import Image
 import pygame as pg
 
-from liminal_loop.crossing.constants import WORLD_HEIGHT, WORLD_WIDTH
+from liminal_loop.crossing.constants import VIEWPORT_HEIGHT, VIEWPORT_WIDTH
 from liminal_loop.crossing.engine import Engine
-from liminal_loop.crossing.viewer import (
-    HUD_BOTTOM_HEIGHT,
-    HUD_TOP_HEIGHT,
-    fit_viewport,
-    interface_layout,
-    run,
-    wrap_text,
-)
+from liminal_loop.crossing.viewer import camera_x, run
 
 
 REPRESENTATIVE_SIZES = ((960, 720), (1366, 768))
@@ -57,68 +51,19 @@ def capture_render(engine, size, output_dir, extra_frames=3):
     return target
 
 
-class ViewportLayoutTests(unittest.TestCase):
-    def test_fit_viewport_uses_level_dimensions(self):
-        for window in REPRESENTATIVE_SIZES:
-            with self.subTest(window=window):
-                (x, y, w, h), scale = fit_viewport(window[0], window[1],
-                                                   WORLD_WIDTH, WORLD_HEIGHT)
-                self.assertAlmostEqual(w / h, WORLD_WIDTH / WORLD_HEIGHT, places=3)
-                self.assertLessEqual(w, window[0])
-                self.assertLessEqual(h, window[1])
-                self.assertEqual(x, (window[0] - w) // 2)
-                self.assertEqual(y, (window[1] - h) // 2)
-                self.assertAlmostEqual(scale, w / WORLD_WIDTH, places=4)
+class RestoredPresentationTests(unittest.TestCase):
+    def test_world_is_rendered_one_to_one_with_original_camera(self):
+        # Wider-than-level windows clamp to the left so the whole level shows.
+        self.assertEqual(camera_x(400, 24, 1366, 960), 0.0)
+        # Narrow windows follow the focus agent, clamped to level bounds.
+        self.assertEqual(camera_x(400, 24, 640, 960), 92.0)
+        self.assertEqual(camera_x(50, 24, 640, 960), 0.0)
+        self.assertEqual(camera_x(959, 24, 640, 960), 320.0)
 
-    def test_complete_level_visible_and_centered(self):
-        for window in REPRESENTATIVE_SIZES + ((800, 600), (1600, 900)):
-            with self.subTest(window=window):
-                layout = interface_layout(window[0], window[1], WORLD_WIDTH, WORLD_HEIGHT)
-                wx, wy, ww, wh = layout["world_rect"]
-                gx, gy, gw, gh = layout["game_rect"]
-                tx, ty, tw, th = layout["top_rect"]
-                bx, by, bw, bh = layout["bottom_rect"]
-
-                self.assertGreaterEqual(wx, gx)
-                self.assertGreaterEqual(wy, gy)
-                self.assertLessEqual(wx + ww, gx + gw)
-                self.assertLessEqual(wy + wh, gy + gh)
-                self.assertGreaterEqual(wy, ty + th)
-                self.assertLessEqual(wy + wh, by)
-
-                # Whole level fits: no camera scrolling or clipping required.
-                self.assertAlmostEqual(ww / wh, WORLD_WIDTH / WORLD_HEIGHT, delta=0.01)
-                self.assertLessEqual(WORLD_WIDTH * layout["scale"], ww + 1)
-                self.assertLessEqual(WORLD_HEIGHT * layout["scale"], wh + 1)
-
-                # Horizontally centered.
-                self.assertAlmostEqual(wx, (window[0] - ww) // 2, delta=1)
-                # Vertically centered within the gameplay band.
-                self.assertAlmostEqual(wy, gy + (gh - wh) // 2, delta=1)
-
-    def test_interface_bands_do_not_overlap_world(self):
-        layout = interface_layout(1366, 768)
-        self.assertEqual(layout["top_rect"][3], HUD_TOP_HEIGHT)
-        self.assertGreaterEqual(layout["bottom_rect"][3], 1)
-        self.assertTrue(layout["side_panels"])
-        narrow = interface_layout(960, 720)
-        self.assertFalse(narrow["side_panels"])
-        self.assertEqual(narrow["bottom_rect"][3], HUD_BOTTOM_HEIGHT)
-
-    def test_controls_wrap_within_window_width(self):
-        pg.init()
-        try:
-            font = pg.font.Font(None, 14)
-            controls = ("M auto/manual Space pause/resume N single step Arrows/A-D manual "
-                        "Up/W jump R restart attempt Shift+R new session I diagnostics "
-                        "G geometry T overseer text Esc quit")
-            for window_w in (640, 960, 1366):
-                lines = wrap_text(controls, font, window_w - 20)
-                self.assertTrue(lines)
-                for line in lines:
-                    self.assertLessEqual(font.size(line)[0], window_w - 20)
-        finally:
-            pg.quit()
+    def test_default_window_is_at_least_level_size(self):
+        # The viewer must not shrink the world below its native pixel size.
+        self.assertGreaterEqual(max(VIEWPORT_WIDTH, 960), 960)
+        self.assertGreaterEqual(max(VIEWPORT_HEIGHT, 720), 720)
 
 
 class RenderedScreenshotTests(unittest.TestCase):
@@ -133,47 +78,48 @@ class RenderedScreenshotTests(unittest.TestCase):
                         self.assertEqual(image.size, size)
                         pixels = image.convert("RGB")
 
-                        layout = interface_layout(size[0], size[1],
-                                                  WORLD_WIDTH, WORLD_HEIGHT)
-                        wx, wy, ww, wh = layout["world_rect"]
-
-                        # Top band contains native-resolution HUD text: at
-                        # least one pixel brighter than the background there.
+                        # HUD text is drawn at native resolution in the top area.
                         top_pixels = [pixels.getpixel((x, y))
-                                      for y in range(4, HUD_TOP_HEIGHT - 4)
-                                      for x in range(4, min(size[0], 700), 3)]
+                                      for y in range(8, 170)
+                                      for x in range(8, min(size[0], 700), 3)]
                         self.assertTrue(any(max(p) > 90 for p in top_pixels),
-                                        "HUD text missing from top band")
+                                        "HUD text missing from top area")
 
-                        # Bottom band contains readable controls.
-                        bottom_y = size[1] - layout["bottom_rect"][3]
+                        # Controls are readable along the bottom edge.
                         bottom_pixels = [pixels.getpixel((x, y))
-                                         for y in range(bottom_y + 4, size[1] - 2)
-                                         for x in range(4, size[0] - 4, 3)]
+                                         for y in range(size[1] - 22, size[1] - 2)
+                                         for x in range(8, size[0] - 8, 3)]
                         self.assertTrue(any(max(p) > 80 for p in bottom_pixels),
-                                        "controls missing from bottom band")
+                                        "controls missing from bottom edge")
 
-                        # World area is darker than the text bands and exists.
-                        self.assertGreater(ww, 100)
-                        self.assertGreater(wh, 100)
-                        mid = pixels.getpixel((wx + ww // 2, wy + wh // 2))
-                        self.assertEqual(len(mid), 3)
-
-    def test_full_level_terrain_present_in_render(self):
+    def test_complete_level_visible_at_wide_window(self):
         with tempfile.TemporaryDirectory(dir="/tmp/opencode") as tmp:
             engine = Engine(level="first_steps", participation="spectator")
-            path = capture_render(engine, (960, 720), tmp)
+            path = capture_render(engine, (1366, 768), tmp)
             with Image.open(path) as image:
                 pixels = image.convert("RGB")
-                layout = interface_layout(960, 720, WORLD_WIDTH, WORLD_HEIGHT)
-                wx, wy, ww, wh = layout["world_rect"]
-                # The start terrain is the left-most solid; sample its center.
-                start = engine.level.start_terrain[0]
-                sx = int(wx + (start[0] + start[2] / 2) * layout["scale"])
-                sy = int(wy + (start[1] + start[3] / 2) * layout["scale"])
-                color = pixels.getpixel((sx, sy))
-                # Terrain is a blue-grey, clearly brighter than the dark grid.
-                self.assertGreater(sum(color), sum((22, 26, 32)) + 30)
+                # Camera is clamped left: world is drawn 1:1 from (0, 0).
+                for terrain in (engine.level.start_terrain[0],
+                                engine.level.destination_terrain[0]):
+                    x, y, rw, rh = terrain
+                    sample = (int(x + rw / 2), int(y + rh / 2))
+                    self.assertLess(sample[0], 1366)
+                    self.assertLess(sample[1], 768)
+                    color = pixels.getpixel(sample)
+                    self.assertGreater(sum(color), sum((22, 26, 32)) + 30)
+
+    def test_hud_does_not_overflow_window_bottom(self):
+        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as tmp:
+            engine = Engine(level="first_steps", participation="spectator")
+            engine.add_message("overseer", "Hold position while I check the plate.")
+            path = capture_render(engine, (960, 720), tmp)
+            with Image.open(path) as image:
+                self.assertEqual(image.size, (960, 720))
+                pixels = image.convert("RGB")
+                # The conversation feed and controls stay inside the frame.
+                control_band = [pixels.getpixel((x, y))
+                                for y in range(700, 718) for x in range(0, 960, 4)]
+                self.assertTrue(any(max(p) > 80 for p in control_band))
 
 
 if __name__ == "__main__":

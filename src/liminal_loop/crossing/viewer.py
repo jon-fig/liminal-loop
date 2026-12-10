@@ -1,15 +1,15 @@
 """Pygame side-view renderer for Horizontal Loop.
 
-World rendering and interface rendering are deliberately separate: the whole
-level is fitted into a centered gameplay area, while all text (HUD, menus,
-communication feed and controls) is drawn at native window resolution so it
-stays crisp at any window size.
+World rendering uses the original Round 7 approach: the level is drawn 1:1 at
+its native pixel size with a horizontal camera that follows the active
+participant.  Interface text (HUD, communication feed, controls) is drawn
+directly at native window resolution so it stays crisp.
 """
 
 import pygame as pg
 
 from .animation import AnimationState, SpriteBank
-from .constants import VIEWPORT_HEIGHT, VIEWPORT_WIDTH, WORLD_HEIGHT, WORLD_WIDTH
+from .constants import VIEWPORT_HEIGHT, VIEWPORT_WIDTH
 
 
 BG = (22, 26, 32)
@@ -22,11 +22,6 @@ DEST_TERRAIN = (64, 78, 74)
 EXIT_COLOR = (224, 184, 96)
 TEXT = (230, 234, 240)
 DIM = (150, 158, 170)
-
-HUD_TOP_HEIGHT = 140
-HUD_BOTTOM_HEIGHT = 112
-WIDE_WINDOW_MIN_WIDTH = 1100
-WIDE_HUD_BOTTOM_HEIGHT = 72
 
 CHAR_ACCENTS = {
     "overseer": (220, 95, 95),
@@ -56,121 +51,28 @@ def session_mode_label(engine, mode):
     return "Spectator (autonomous, offline controllers)"
 
 
-def fit_viewport(window_width, window_height, logical_width=WORLD_WIDTH,
-                 logical_height=WORLD_HEIGHT):
-    """Return (dest_rect, scale) fitting ``logical`` into the window, centered.
-
-    Aspect ratio is preserved on both axes; excess space becomes bars.  The
-    level dimensions are the default logical size so callers can fit a whole
-    level without hard-coded viewport constants.
-    """
-    logical_width = max(1, int(logical_width))
-    logical_height = max(1, int(logical_height))
-    window_width = max(1, int(window_width))
-    window_height = max(1, int(window_height))
-    scale = min(window_width / logical_width, window_height / logical_height)
-    out_w = max(1, int(logical_width * scale))
-    out_h = max(1, int(logical_height * scale))
-    x = (window_width - out_w) // 2
-    y = (window_height - out_h) // 2
-    return (x, y, out_w, out_h), scale
-
-
-def interface_layout(window_width, window_height, world_width=WORLD_WIDTH,
-                     world_height=WORLD_HEIGHT,
-                     top_height=HUD_TOP_HEIGHT, bottom_height=HUD_BOTTOM_HEIGHT):
-    """Compute world/interface rectangles for a window size.
-
-    Interface bands are reserved at native resolution at the top and bottom.
-    The complete level is fitted into the remaining gameplay area, preserving
-    its aspect ratio and centering it.  Wide windows expose side gutters that
-    can host native-resolution communication panels instead of empty bars.
-    """
-    window_width = max(1, int(window_width))
-    window_height = max(1, int(window_height))
-    # Wide windows put the communication feed in a side gutter, so the bottom
-    # band only needs room for the prompt and wrapped controls.  Narrow windows
-    # keep the feed at the bottom and reserve a taller band for it.
-    side_panels = window_width >= WIDE_WINDOW_MIN_WIDTH
-    if side_panels:
-        bottom_height = WIDE_HUD_BOTTOM_HEIGHT
-    top_height = min(top_height, max(1, window_height // 3))
-    bottom_height = min(bottom_height, max(1, window_height // 3))
-    game_y = top_height
-    game_h = max(1, window_height - top_height - bottom_height)
-    world_rect, scale = fit_viewport(window_width, game_h, world_width, world_height)
-    wx, wy, ww, wh = world_rect
-    # Center the world inside the gameplay band vertically.
-    wy = game_y + max(0, (game_h - wh) // 2)
-    world_rect = (wx, wy, ww, wh)
-    gutter_left = wx
-    gutter_right = max(0, window_width - (wx + ww))
-    return {
-        "window": (window_width, window_height),
-        "top_rect": (0, 0, window_width, top_height),
-        "game_rect": (0, game_y, window_width, game_h),
-        "bottom_rect": (0, window_height - bottom_height, window_width, bottom_height),
-        "world_rect": world_rect,
-        "scale": scale,
-        "gutter_left": gutter_left,
-        "gutter_right": gutter_right,
-        "side_panels": side_panels,
-        "side_rect": (wx + ww, wy, gutter_right, wh) if gutter_right >= gutter_left
-                     else (0, wy, gutter_left, wh),
-    }
-
-
-def wrap_text(text, font, max_width):
-    """Wrap ``text`` into lines no wider than ``max_width`` pixels."""
-    max_width = max(1, int(max_width))
-    lines = []
-    current = ""
-    for word in str(text).split():
-        trial = f"{current} {word}".strip()
-        if current and font.size(trial)[0] > max_width:
-            lines.append(current)
-            current = word
-        else:
-            current = trial
-    if current:
-        lines.append(current)
-    return lines or [""]
-
-
-def draw_fit(surface, text, x, y, font, color, max_width):
-    """Draw a single line, eliding with '...' if it would overflow."""
-    text = str(text)
-    max_width = max(1, int(max_width))
-    if font.size(text)[0] <= max_width:
-        rendered = font.render(text, True, color)
-    else:
-        ellipsis = "..."
-        limit = max_width - font.size(ellipsis)[0]
-        while text and font.size(text)[0] > limit:
-            text = text[:-1]
-        rendered = font.render(text + ellipsis, True, color)
-    surface.blit(rendered, (x, y))
-    return rendered.get_width()
+def camera_x(focus_x, focus_width, window_width, world_width):
+    """Horizontal camera offset, matching the original Round 7 behaviour."""
+    offset = focus_x + focus_width / 2 - window_width / 2
+    return max(0.0, min(offset, max(0.0, world_width - window_width)))
 
 
 def run(engine):
     pg.init()
     try:
-        initial = (max(1, int(engine.level.world_width)),
-                   max(1, int(engine.level.world_height)))
+        initial = (max(VIEWPORT_WIDTH, int(engine.level.world_width)),
+                   max(VIEWPORT_HEIGHT, int(engine.level.world_height)))
         screen = pg.display.set_mode(initial, pg.RESIZABLE)
         pg.display.set_caption(f"Liminal Loop | Horizontal Loop | {engine.level_name}")
         clock = pg.time.Clock()
-        title_font = pg.font.Font(None, 26)
         small = pg.font.Font(None, 16)
-        tiny = pg.font.Font(None, 14)
+        title = pg.font.Font(None, 28)
 
         sprite_bank = SpriteBank()
         ax_off, ay_off = sprite_bank.anchor_offset()
         anim_states = {aid: AnimationState() for aid in engine.agent_ids}
         last_attempt = engine.attempt_number
         last_level_id = engine.level.id
-        sprite_scale_cache = {}
 
         scheduler = engine.scheduler
         mode = "manual"  # manual or auto
@@ -295,37 +197,50 @@ def run(engine):
                     scheduler.update(engine.dt)
                     accumulator -= engine.dt
 
+            # Presentation delay countdown (does not affect simulation determinism).
             if engine.reset_pending:
                 engine.reset_timer -= dt
                 if engine.reset_timer <= 0:
                     engine.reset_pending = False
                     engine.reset_timer = 0.0
 
-            window_w, window_h = screen.get_size()
+            # Draw directly to the window at native resolution.
+            w, h = screen.get_size()
             level = engine.level
-            layout = interface_layout(window_w, window_h,
-                                      level.world_width, level.world_height)
-            wx, wy, world_vw, world_vh = layout["world_rect"]
-            scale = layout["scale"]
-
-            def to_screen(rx, ry):
-                return int(wx + rx * scale), int(wy + ry * scale)
-
-            def srect(rx, ry, rw, rh):
-                return (int(wx + rx * scale), int(wy + ry * scale),
-                        max(1, int(round(rw * scale))), max(1, int(round(rh * scale))))
+            world_w = level.world_width
+            focus_id = selected if selected in engine.agents else (
+                scheduler.active_agent if scheduler.active_agent in engine.agents else None)
+            if focus_id is None and engine.agents:
+                focus_id = engine.agent_ids[0]
+            if focus_id is not None:
+                body = engine.agents[focus_id]
+                cam_x = camera_x(body.x, body.width, w, world_w)
+            else:
+                cam_x = 0.0
+            cam_y = 0.0
 
             screen.fill(BG)
 
-            # ---- World rendering (scaled to fit the gameplay area) ----
-            pg.draw.rect(screen, (16, 19, 24), (wx, wy, world_vw, world_vh))
+            # Sync animation states on attempt or level reset.
+            if engine.attempt_number != last_attempt or engine.level.id != last_level_id:
+                anim_states = {aid: AnimationState() for aid in engine.agent_ids}
+                last_attempt = engine.attempt_number
+                last_level_id = engine.level.id
+            for aid in engine.agent_ids:
+                if aid not in anim_states:
+                    anim_states[aid] = AnimationState()
+
+            def to_screen(rx, ry):
+                return int(rx - cam_x), int(ry - cam_y)
+
+            # Subtle institutional background grid.
             grid_step = 64
-            for gx in range(0, int(level.world_width) + grid_step, grid_step):
+            first_gx = int(cam_x // grid_step) * grid_step
+            for gx in range(first_gx, int(cam_x + w) + grid_step, grid_step):
                 sx, _ = to_screen(gx, 0)
-                pg.draw.line(screen, BG_GRID, (sx, wy), (sx, wy + world_vh), 1)
-            for gy in range(0, int(level.world_height) + grid_step, grid_step):
-                _, sy = to_screen(0, gy)
-                pg.draw.line(screen, BG_GRID, (wx, sy), (wx + world_vw, sy), 1)
+                pg.draw.line(screen, BG_GRID, (sx, 0), (sx, h), 1)
+            for gy in range(0, h, grid_step):
+                pg.draw.line(screen, BG_GRID, (0, gy), (w, gy), 1)
 
             start_set = set(tuple(r) for r in level.start_terrain)
             dest_set = set(tuple(r) for r in level.destination_terrain)
@@ -340,48 +255,43 @@ def run(engine):
                     color = DEST_TERRAIN
                 elif tuple(rect) in platform_set:
                     color = PLATFORM
-                screen.fill(color, srect(x, y, rw, rh))
-                pg.draw.line(screen, TERRAIN_EDGE, (sx, sy), (sx + int(rw * scale) - 1, sy), 2)
-                pg.draw.rect(screen, (45, 52, 60), srect(x, y, rw, rh), 1)
+                pg.draw.rect(screen, color, (sx, sy, int(rw), int(rh)))
+                pg.draw.line(screen, TERRAIN_EDGE, (sx, sy), (sx + int(rw) - 1, sy), 2)
+                pg.draw.rect(screen, (45, 52, 60), (sx, sy, int(rw), int(rh)), 1)
 
+            # Cooperative mechanisms: pressure plates, release switches, doors.
             for plate in getattr(level, "pressure_plates", []) or []:
                 px, py, pw, ph = plate["rect"]
+                sx, sy = to_screen(px, py)
                 active = engine.mechanism_state.get("pressure_plates", {}).get(plate.get("id"), False)
                 p_col = (95, 195, 130) if active else (150, 120, 75)
                 pad_h = max(4, int(ph) // 2) if active else int(ph)
-                screen.fill(p_col, srect(px, py + ph - pad_h, pw, pad_h))
-                pg.draw.rect(screen, (210, 215, 220), srect(px, py + ph - pad_h, pw, pad_h), 1)
+                pg.draw.rect(screen, p_col, (sx, sy + int(ph) - pad_h, int(pw), pad_h))
+                pg.draw.rect(screen, (210, 215, 220), (sx, sy + int(ph) - pad_h, int(pw), pad_h), 1)
 
             for rel in getattr(level, "release_mechanisms", []) or []:
                 rx, ry, rw, rh = rel["rect"]
+                sx, sy = to_screen(rx, ry)
                 active = engine.mechanism_state.get("releases", {}).get(rel.get("id"), False)
                 r_col = (95, 185, 220) if active else (180, 95, 95)
-                screen.fill(r_col, srect(rx, ry, rw, rh))
-                pg.draw.rect(screen, (220, 225, 230), srect(rx, ry, rw, rh), 1)
+                pg.draw.rect(screen, r_col, (sx, sy, int(rw), int(rh)))
+                pg.draw.rect(screen, (220, 225, 230), (sx, sy, int(rw), int(rh)), 1)
 
             for door in getattr(level, "doors", []) or []:
                 dx, dy, dw, dh = door["rect"]
+                sx, sy = to_screen(dx, dy)
                 is_open = engine.mechanism_state.get("doors", {}).get(door.get("id"), "closed") == "open"
                 if is_open:
-                    pg.draw.rect(screen, (85, 150, 115), srect(dx, dy, dw, dh), 1)
+                    pg.draw.rect(screen, (85, 150, 115), (sx, sy, int(dw), int(dh)), 1)
                 else:
-                    screen.fill((140, 72, 72), srect(dx, dy, dw, dh))
-                    pg.draw.rect(screen, (205, 125, 125), srect(dx, dy, dw, dh), 2)
+                    pg.draw.rect(screen, (140, 72, 72), (sx, sy, int(dw), int(dh)))
+                    pg.draw.rect(screen, (205, 125, 125), (sx, sy, int(dw), int(dh)), 2)
 
             ex, ey, ew, eh = level.exit_region
-            screen.fill((48, 56, 48), srect(ex, ey, ew, eh))
-            pg.draw.rect(screen, EXIT_COLOR, srect(ex, ey, ew, eh), 2)
+            sx, sy = to_screen(ex, ey)
+            pg.draw.rect(screen, (48, 56, 48), (sx, sy, int(ew), int(eh)))
+            pg.draw.rect(screen, EXIT_COLOR, (sx, sy, int(ew), int(eh)), 2)
 
-            if engine.attempt_number != last_attempt or engine.level.id != last_level_id:
-                anim_states = {aid: AnimationState() for aid in engine.agent_ids}
-                sprite_scale_cache.clear()
-                last_attempt = engine.attempt_number
-                last_level_id = engine.level.id
-            for aid in engine.agent_ids:
-                if aid not in anim_states:
-                    anim_states[aid] = AnimationState()
-
-            sprite_size = max(1, int(round(sprite_bank.display_size * scale)))
             for aid in engine.agent_ids:
                 body = engine.agents[aid]
                 if body.exited:
@@ -391,187 +301,162 @@ def run(engine):
                 frame_name = anim.update(dt, body.vx, body.vy, body.grounded)
                 surf = sprite_bank.get_surface(aid, frame_name, anim.facing)
                 if surf is not None:
-                    key = (aid, frame_name, anim.facing, sprite_size)
-                    drawn = sprite_scale_cache.get(key)
-                    if drawn is None:
-                        drawn = surf if surf.get_width() == sprite_size else pg.transform.scale(
-                            surf, (sprite_size, sprite_size))
-                        sprite_scale_cache[key] = drawn
-                    aox = int(round(ax_off * scale))
-                    aoy = int(round(ay_off * scale))
-                    screen.blit(drawn, (bx + int(body.width * scale / 2) - aox,
-                                        by + int(body.height * scale) - aoy))
+                    draw_x = int(bx + body.width / 2 - ax_off)
+                    draw_y = int(by + body.height - ay_off)
+                    screen.blit(surf, (draw_x, draw_y))
                 else:
-                    screen.fill(pg.Color(body.color), srect(body.x, body.y, body.width, body.height))
+                    color = pg.Color(body.color)
+                    pg.draw.rect(screen, color, (bx, by, int(body.width), int(body.height)))
 
                 if show_diag or show_geometry:
-                    pg.draw.rect(screen, (255, 220, 90),
-                                 srect(body.x, body.y, body.width, body.height), 1)
+                    pg.draw.rect(screen, (255, 220, 90), (bx, by, int(body.width), int(body.height)), 1)
 
                 if aid == scheduler.active_agent or aid == selected:
                     accent = CHAR_ACCENTS.get(aid, (255, 255, 255))
-                    cx = bx + int(body.width * scale / 2)
-                    pg.draw.polygon(screen, accent, [(cx, by - 6), (cx - 4, by - 12),
-                                                     (cx + 4, by - 12)])
-                label = tiny.render(body.name, True, CHAR_ACCENTS.get(aid, TEXT))
-                screen.blit(label, (bx + int(body.width * scale / 2) - label.get_width() // 2,
-                                    by - 26))
+                    pg.draw.polygon(screen, accent, [(bx + int(body.width // 2), by - 6),
+                                                     (bx + int(body.width // 2) - 4, by - 12),
+                                                     (bx + int(body.width // 2) + 4, by - 12)])
+                label = small.render(body.name, True, CHAR_ACCENTS.get(aid, TEXT))
+                screen.blit(label, (bx + int(body.width // 2) - label.get_width() // 2, by - 26))
 
-            fy = int(wy + level.fall_boundary * scale)
-            pg.draw.line(screen, (180, 80, 80), (wx, fy), (wx + world_vw, fy), 1)
+            fy = level.fall_boundary - cam_y
+            pg.draw.line(screen, (180, 80, 80), (0, int(fy)), (w, int(fy)), 1)
 
+            screen.blit(title.render(f"Horizontal Loop - {engine.level_name}", True, TEXT), (10, 8))
+            # Distinct, unambiguous session label (participation + autonomy).
+            screen.blit(small.render(f"Session: {session_mode_label(engine, mode)}", True,
+                                     CHAR_ACCENTS.get("overseer", TEXT)), (10, 36))
+            status = (f"Selected: {engine.agents[selected].name if selected in engine.agents else selected}   "
+                      f"Tick: {engine.tick_count}   Exited: {len(engine.exited)}/{len(engine.agent_ids)}   "
+                      f"Attempt: {engine.attempt_number}   Failed: {engine.failed_attempts}")
+            screen.blit(small.render(status, True, DIM), (10, 52))
+            sched = (f"Sched: {'RUN' if scheduler.running else 'PAUSE'}   Decisions: {scheduler.decision_count}   "
+                     f"TotalDec: {engine.total_decisions}   AttemptDec: {engine.decisions_this_attempt}   "
+                     f"Current: {scheduler.active_agent or '-'}   Action: {scheduler.current_action}")
+            screen.blit(small.render(sched, True, DIM), (10, 68))
+            if selected in engine.agents:
+                b = engine.agents[selected]
+                info = f"pos=({b.x:.1f},{b.y:.1f}) vel=({b.vx:.1f},{b.vy:.1f}) grounded={b.grounded}"
+                screen.blit(small.render(info, True, DIM), (10, 84))
+            # Memory counts are keyed by autonomous participants only.  The
+            # human-controlled Overseer intentionally has no agent memory, so
+            # iterate the memory mapping rather than all physical participants.
+            mem_counts = "Mem (autonomous): " + ", ".join(
+                f"{aid}:{len(mem.recent_actions)}/"
+                f"{len(mem.significant_movements)}/{len(mem.shared_resets)}"
+                for aid, mem in engine.agent_memories.items())
+            if not engine.agent_memories:
+                mem_counts = "Mem (autonomous): none"
+            screen.blit(small.render(mem_counts, True, DIM), (10, 100))
+            if engine.last_failure_record is not None:
+                fr = engine.last_failure_record
+                reset_text = (f"Last reset: attempt {fr.attempt_number} by {fr.failed_agent} "
+                              f"({fr.failure_reason})")
+                screen.blit(small.render(reset_text, True, DIM), (10, 116))
+            if engine.last_outcome is not None:
+                lo = engine.last_outcome
+                d = lo.to_dict() if hasattr(lo, "to_dict") else lo
+                outcome_text = f"Last: {d.get('agent')} {d.get('status')} actual={d.get('actual_displacement'):.1f}"
+                screen.blit(small.render(outcome_text, True, DIM), (10, 132))
+            if engine.reset_pending:
+                msg = small.render(f"Team restarting (attempt {engine.attempt_number})...", True, (220, 100, 100))
+                screen.blit(msg, (w // 2 - msg.get_width() // 2, h // 2 - 20))
+            # Waiting status.
+            if getattr(scheduler, "pending", None) is not None:
+                pa = getattr(scheduler, "pending_agent", None) or "agent"
+                wait_text = f"Waiting for {pa} LLM response..."
+                screen.blit(small.render(wait_text, True, (220, 180, 100)), (10, 148))
+            # Token stats.
+            try:
+                llm = engine.status().get("llm", {})
+                tstat = (f"LLM req={llm.get('requests',0)} ok={llm.get('successful',0)} "
+                         f"tok={llm.get('total_tokens',0)}")
+                screen.blit(small.render(tstat, True, DIM), (10, 164))
+            except Exception:
+                pass
+            # Conversation feed with character accents.
+            conv_y = 180
+            msgs = list(engine.conversation)[-5:]
+            for i, m in enumerate(msgs):
+                sender = str(m.get("sender", "?"))
+                text = str(m.get("text", m.get("content", "")))
+                line = f"{sender}: {text}"
+                if len(line) > 84:
+                    line = line[:81] + "..."
+                msg_color = CHAR_ACCENTS.get(sender.lower(), DIM)
+                screen.blit(small.render(line, True, msg_color), (10, conv_y + i * 15))
+            if getattr(scheduler, "waiting_for_human", False):
+                turn_banner = small.render(
+                    "OVERSEER TURN: Enter action or press Space/N to pass/step", True, CHAR_ACCENTS["overseer"]
+                )
+                screen.blit(turn_banner, (10, h - 58))
+            if text_mode:
+                prompt = small.render(f"Overseer> {text_input}", True, TEXT)
+                screen.blit(prompt, (10, h - 40))
+            controls = ("M auto/manual  Space pause/resume  N single step  Arrows/A-D manual  Up/W jump  "
+                        "R restart attempt  Shift+R new session  I diagnostics  G geometry  T overseer text  Esc quit")
+            screen.blit(small.render(controls, True, DIM), (10, h - 20))
+
+            if engine.completed:
+                msg = small.render("LEVEL COMPLETE", True, EXIT_COLOR)
+                screen.blit(msg, (w // 2 - msg.get_width() // 2, h // 2))
+            if engine.failed:
+                msg = small.render("FAILED (out of bounds)", True, (220, 100, 100))
+                screen.blit(msg, (w // 2 - msg.get_width() // 2, h // 2))
+
+            if show_diag:
+                panel_y = 132
+                mem = engine.agent_memories.get(selected) if selected in engine.agent_memories else None
+                lines = [f"Diagnostics: {selected}"]
+                if mem is not None:
+                    lines.append(f"recent_actions={len(mem.recent_actions)} significant={len(mem.significant_movements)} shared={len(mem.shared_resets)}")
+                    for rec in list(mem.shared_resets)[-2:]:
+                        lines.append(f"reset: attempt {rec.get('attempt')} by {rec.get('triggered_by')}")
+                lines.append(f"attempt_history={len(engine.attempt_history)}")
+                for a in engine.attempt_history[-3:]:
+                    lines.append(f"attempt {a.get('attempt')}: {a.get('status')} dec={a.get('decisions')} ticks={a.get('ticks')}")
+                for i, line in enumerate(lines):
+                    screen.blit(small.render(line, True, DIM), (10, panel_y + i * 14))
+
+            # Geometry debug overlays.
             if show_geometry:
                 for aid in engine.agent_ids:
                     body = engine.agents[aid]
                     if body.exited:
                         continue
                     bx, by = to_screen(body.x, body.y)
-                    pg.draw.rect(screen, (255, 0, 255),
-                                 srect(body.x, body.y, body.width, body.height), 1)
-                    coord = tiny.render(f"{aid} ({body.x:.0f},{body.y:.0f})", True, (255, 0, 255))
+                    pg.draw.rect(screen, (255, 0, 255), (bx, by, int(body.width), int(body.height)), 1)
+                    coord = small.render(f"{aid} ({body.x:.0f},{body.y:.0f})", True, (255, 0, 255))
                     screen.blit(coord, (bx, by - 28))
                 for i, rect in enumerate(level.platforms):
                     x, y, rw, rh = rect
-                    pg.draw.rect(screen, (0, 255, 255), srect(x, y, rw, rh), 1)
-                    pid = tiny.render(f"P{i} [{x:.0f},{y:.0f} {rw:.0f}x{rh:.0f}]", True, (0, 255, 255))
-                    screen.blit(pid, (int(wx + x * scale), int(wy + y * scale) - 14))
-                pg.draw.rect(screen, (255, 255, 0), srect(*level.exit_region), 1)
-                pg.draw.line(screen, (255, 0, 0), (wx, fy), (wx + world_vw, fy), 2)
+                    sx, sy = to_screen(x, y)
+                    pg.draw.rect(screen, (0, 255, 255), (sx, sy, int(rw), int(rh)), 1)
+                    pid = small.render(f"P{i} [{x:.0f},{y:.0f} {rw:.0f}x{rh:.0f}]", True, (0, 255, 255))
+                    screen.blit(pid, (sx, sy - 14))
+                ex, ey, ew, eh = level.exit_region
+                sx, sy = to_screen(ex, ey)
+                pg.draw.rect(screen, (255, 255, 0), (sx, sy, int(ew), int(eh)), 1)
+                fy = level.fall_boundary - cam_y
+                pg.draw.line(screen, (255, 0, 0), (0, int(fy)), (w, int(fy)), 2)
 
-            if engine.completed or engine.failed:
-                msg = small.render("LEVEL COMPLETE" if engine.completed else "FAILED (out of bounds)",
-                                   True, EXIT_COLOR if engine.completed else (220, 100, 100))
-                screen.blit(msg, (wx + (world_vw - msg.get_width()) // 2,
-                                  wy + (world_vh - msg.get_height()) // 2))
-
-            # ---- Interface rendering (native window resolution) ----
-            top_x = 10
-            top_w = window_w - 20
-            draw_fit(screen, f"Horizontal Loop - {engine.level_name}", top_x, 6,
-                     title_font, TEXT, top_w)
-            draw_fit(screen, f"Session: {session_mode_label(engine, mode)}", top_x, 38,
-                     small, CHAR_ACCENTS["overseer"], top_w)
-            selected_name = engine.agents[selected].name if selected in engine.agents else str(selected)
-            draw_fit(screen, f"Selected: {selected_name}   Tick: {engine.tick_count}   "
-                             f"Exited: {len(engine.exited)}/{len(engine.agent_ids)}   "
-                             f"Attempt: {engine.attempt_number}   Failed: {engine.failed_attempts}",
-                     top_x, 58, small, DIM, top_w)
-            draw_fit(screen, f"Sched: {'RUN' if scheduler.running else 'PAUSE'}   "
-                             f"Decisions: {scheduler.decision_count}   "
-                             f"TotalDec: {engine.total_decisions}   "
-                             f"AttemptDec: {engine.decisions_this_attempt}   "
-                             f"Current: {scheduler.active_agent or '-'}   "
-                             f"Action: {scheduler.current_action}",
-                     top_x, 76, small, DIM, top_w)
-            if selected in engine.agents:
-                b = engine.agents[selected]
-                draw_fit(screen, f"pos=({b.x:.1f},{b.y:.1f}) vel=({b.vx:.1f},{b.vy:.1f}) "
-                                 f"grounded={b.grounded}", top_x, 94, small, DIM, top_w)
-            mem_counts = "Mem (autonomous): " + ", ".join(
-                f"{aid}:{len(mem.recent_actions)}/{len(mem.significant_movements)}/"
-                f"{len(mem.shared_resets)}" for aid, mem in engine.agent_memories.items())
-            if not engine.agent_memories:
-                mem_counts = "Mem (autonomous): none"
-            draw_fit(screen, mem_counts, top_x, 112, small, DIM, top_w)
-
-            side_lines = []
-            if engine.last_failure_record is not None:
-                fr = engine.last_failure_record
-                side_lines.append(f"Last reset: attempt {fr.attempt_number} by {fr.failed_agent} "
-                                  f"({fr.failure_reason})")
-            if engine.last_outcome is not None:
-                d = engine.last_outcome.to_dict() if hasattr(engine.last_outcome, "to_dict") else engine.last_outcome
-                side_lines.append(f"Last: {d.get('agent')} {d.get('status')} "
-                                  f"actual={d.get('actual_displacement'):.1f}")
-            if getattr(scheduler, "pending", None) is not None:
-                side_lines.append(f"Waiting for {getattr(scheduler, 'pending_agent', None) or 'agent'} "
-                                  f"LLM response...")
-            try:
-                llm = engine.status().get("llm", {})
-                side_lines.append(f"LLM req={llm.get('requests', 0)} ok={llm.get('successful', 0)} "
-                                  f"tok={llm.get('total_tokens', 0)}")
-            except Exception:
-                pass
-            if show_diag:
-                mem = engine.agent_memories.get(selected)
-                side_lines.append(f"Diagnostics: {selected} recent_actions="
-                                  f"{len(mem.recent_actions) if mem is not None else 0} "
-                                  f"shared={len(mem.shared_resets) if mem is not None else 0} "
-                                  f"attempts={len(engine.attempt_history)}")
-
-            bottom_x, bottom_y, bottom_w, bottom_h = layout["bottom_rect"]
-            conv_lines = []
-            msgs = list(engine.conversation)[-4:]
-            for m in msgs:
-                sender = str(m.get("sender", "?"))
-                text = str(m.get("text", m.get("content", "")))
-                conv_lines.append((f"{sender}: {text}", sender.lower()))
-
-            if layout["side_panels"]:
-                sx, sy, sw, sh = layout["side_rect"]
-                sx += 8
-                sw = max(1, sw - 16)
-                y = sy + 8
-                draw_fit(screen, "Communication", sx, y, small, CHAR_ACCENTS["system"], sw)
-                y += 18
-                for line, sender in conv_lines:
-                    for wrapped in wrap_text(line, tiny, sw):
-                        if y + 14 > sy + sh:
-                            break
-                        draw_fit(screen, wrapped, sx, y, tiny,
-                                 CHAR_ACCENTS.get(sender, DIM), sw)
-                        y += 14
-                y += 6
-                for line in side_lines:
-                    for wrapped in wrap_text(line, tiny, sw):
-                        if y + 14 > sy + sh:
-                            break
-                        draw_fit(screen, wrapped, sx, y, tiny, DIM, sw)
-                        y += 14
-            else:
-                y = bottom_y + 4
-                for line, sender in conv_lines[:2]:
-                    draw_fit(screen, line, 10, y, tiny, CHAR_ACCENTS.get(sender, DIM), window_w - 20)
-                    y += 14
-                for line in side_lines[:2]:
-                    draw_fit(screen, line, 10, y, tiny, DIM, window_w - 20)
-                    y += 14
-
-            prompt_y = bottom_y + bottom_h - 44
-            if text_mode:
-                draw_fit(screen, f"Overseer> {text_input}", 10, prompt_y,
-                         small, TEXT, window_w - 20)
-            elif getattr(scheduler, "waiting_for_human", False):
-                draw_fit(screen, "OVERSEER TURN: Enter action or press Space/N to pass/step",
-                         10, prompt_y, small, CHAR_ACCENTS["overseer"], window_w - 20)
-
-            controls = ("M auto/manual  Space pause/resume  N single step  Arrows/A-D manual  "
-                        "Up/W jump  R restart attempt  Shift+R new session  "
-                        "I diagnostics  G geometry  T overseer text  Esc quit")
-            control_lines = wrap_text(controls, tiny, window_w - 20)
-            cy = window_h - 14 - (len(control_lines) - 1) * 14
-            for line in control_lines:
-                draw_fit(screen, line, 10, cy, tiny, DIM, window_w - 20)
-                cy += 14
-
+            # Developer inspector panel.
             if show_inspector:
                 info = engine.inspect_agent(inspector_agent)
-                px = min(window_w - 320, max(0, window_w // 2))
-                py = layout["game_rect"][1] + 8
+                px = w - 320
+                py = 8
                 panel_lines = [f"Inspector: {inspector_agent}"]
-                panel_lines.append(f"mode={info.get('controller_mode')} provider={info.get('provider')}")
-                panel_lines.append(f"pos={info.get('position')} vel={info.get('velocity')}")
+                panel_lines.append(f"mode={info.get('controller_mode')} provider={info.get('provider')} model={info.get('model')}")
+                panel_lines.append(f"pos={info.get('position')} vel={info.get('velocity')} grounded={info.get('grounded')}")
                 panel_lines.append(f"exited={info.get('exited')} oob={info.get('out_of_bounds')}")
-                panel_lines.append(f"req={info.get('request_count')} ok={info.get('successful_requests')}")
-                panel_lines.append(f"tokens={info.get('total_tokens')} latency={info.get('latest_latency')}")
+                panel_lines.append(f"req={info.get('request_count')} ok={info.get('successful_requests')} fail={info.get('failed_requests')} retry={info.get('retry_count')}")
+                panel_lines.append(f"tokens in/out/total={info.get('input_tokens')}/{info.get('output_tokens')}/{info.get('total_tokens')}")
+                panel_lines.append(f"latency={info.get('latest_latency')} pending={info.get('pending')}")
+                if info.get("latest_error"):
+                    panel_lines.append(f"error={str(info.get('latest_error'))[:40]}")
+                panel_lines.append(f"recent_actions={len(info.get('recent_personal_actions', []))} sig={len(info.get('significant_movements', []))} resets={len(info.get('shared_resets', []))}")
                 for i, line in enumerate(panel_lines):
-                    draw_fit(screen, line, px, py + i * 14, tiny, TEXT, window_w - px - 8)
-
-            if engine.reset_pending:
-                msg = small.render(f"Team restarting (attempt {engine.attempt_number})...",
-                                   True, (220, 100, 100))
-                screen.blit(msg, (wx + (world_vw - msg.get_width()) // 2,
-                                  wy + world_vh // 2 - 20))
+                    screen.blit(small.render(line, True, TEXT), (px, py + i * 14))
 
             pg.display.flip()
 

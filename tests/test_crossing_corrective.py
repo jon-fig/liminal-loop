@@ -23,7 +23,7 @@ import pygame as pg
 
 from liminal_loop.crossing.animation import SPRITE_ROOT, SpriteBank
 from liminal_loop.crossing.engine import Engine
-from liminal_loop.crossing.viewer import fit_viewport, run, session_mode_label
+from liminal_loop.crossing.viewer import camera_x, run, session_mode_label
 
 
 FRAMES = ("idle_0", "idle_1", "walk_0", "walk_1", "walk_2", "walk_3",
@@ -175,16 +175,13 @@ class SpriteProportionRegression(unittest.TestCase):
 
 
 class ViewportRegression(unittest.TestCase):
-    def test_fit_viewport_preserves_aspect_and_centers(self):
-        for window in ((640, 480), (1280, 720), (1920, 1080), (1000, 900)):
-            with self.subTest(window=window):
-                (x, y, w, h), scale = fit_viewport(*window)
-                self.assertAlmostEqual(w / h, 4 / 3, places=3)
-                self.assertLessEqual(w, window[0])
-                self.assertLessEqual(h, window[1])
-                self.assertEqual(x, (window[0] - w) // 2)
-                self.assertEqual(y, (window[1] - h) // 2)
-                self.assertAlmostEqual(scale, w / 960, places=4)
+    def test_camera_matches_original_round7_behaviour(self):
+        # Narrow windows follow the focus agent.
+        self.assertEqual(camera_x(400, 24, 640, 960), 400 + 12 - 320)
+        # Windows wider than the level clamp to the left edge (no clipping).
+        self.assertEqual(camera_x(400, 24, 1366, 960), 0.0)
+        # The camera never scrolls past the right edge of the level.
+        self.assertEqual(camera_x(940, 24, 640, 960), 320.0)
 
     def test_presentation_does_not_change_simulation_results(self):
         def run_headless(mode):
@@ -195,8 +192,8 @@ class ViewportRegression(unittest.TestCase):
                     status["agents"]["jay"]["position"] if "jay" in status["agents"] else None)
 
         spectator_first = run_headless("spectator")
-        # Importing/using the viewer must not alter deterministic simulation.
-        fit_viewport(1920, 1080)
+        # Using the camera helper must not alter deterministic simulation.
+        camera_x(400, 24, 1366, 960)
         spectator_second = run_headless("spectator")
         self.assertEqual(spectator_first, spectator_second)
 
