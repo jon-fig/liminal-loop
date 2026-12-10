@@ -184,7 +184,7 @@ class ViewportRegression(unittest.TestCase):
                 self.assertLessEqual(h, window[1])
                 self.assertEqual(x, (window[0] - w) // 2)
                 self.assertEqual(y, (window[1] - h) // 2)
-                self.assertAlmostEqual(scale, w / 640, places=4)
+                self.assertAlmostEqual(scale, w / 960, places=4)
 
     def test_presentation_does_not_change_simulation_results(self):
         def run_headless(mode):
