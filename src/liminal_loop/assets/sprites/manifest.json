@@ -1,0 +1,83 @@
+{
+  "frame_size": [
+    64,
+    64
+  ],
+  "anchor": [
+    32,
+    60
+  ],
+  "frame_order": [
+    "idle_0",
+    "idle_1",
+    "walk_0",
+    "walk_1",
+    "walk_2",
+    "walk_3",
+    "jump",
+    "fall",
+    "land"
+  ],
+  "characters": {
+    "overseer": {
+      "frames": {
+        "idle_0": "overseer/idle_0.png",
+        "idle_1": "overseer/idle_1.png",
+        "walk_0": "overseer/walk_0.png",
+        "walk_1": "overseer/walk_1.png",
+        "walk_2": "overseer/walk_2.png",
+        "walk_3": "overseer/walk_3.png",
+        "jump": "overseer/jump.png",
+        "fall": "overseer/fall.png",
+        "land": "overseer/land.png"
+      },
+      "idle_scale": 0.117987,
+      "sheet_scale": 0.171617
+    },
+    "jay": {
+      "frames": {
+        "idle_0": "jay/idle_0.png",
+        "idle_1": "jay/idle_1.png",
+        "walk_0": "jay/walk_0.png",
+        "walk_1": "jay/walk_1.png",
+        "walk_2": "jay/walk_2.png",
+        "walk_3": "jay/walk_3.png",
+        "jump": "jay/jump.png",
+        "fall": "jay/fall.png",
+        "land": "jay/land.png"
+      },
+      "idle_scale": 0.116071,
+      "sheet_scale": 0.084416
+    },
+    "mark": {
+      "frames": {
+        "idle_0": "mark/idle_0.png",
+        "idle_1": "mark/idle_1.png",
+        "walk_0": "mark/walk_0.png",
+        "walk_1": "mark/walk_1.png",
+        "walk_2": "mark/walk_2.png",
+        "walk_3": "mark/walk_3.png",
+        "jump": "mark/jump.png",
+        "fall": "mark/fall.png",
+        "land": "mark/land.png"
+      },
+      "idle_scale": 0.111719,
+      "sheet_scale": 0.1625
+    },
+    "stan": {
+      "frames": {
+        "idle_0": "stan/idle_0.png",
+        "idle_1": "stan/idle_1.png",
+        "walk_0": "stan/walk_0.png",
+        "walk_1": "stan/walk_1.png",
+        "walk_2": "stan/walk_2.png",
+        "walk_3": "stan/walk_3.png",
+        "jump": "stan/jump.png",
+        "fall": "stan/fall.png",
+        "land": "stan/land.png"
+      },
+      "idle_scale": 0.116071,
+      "sheet_scale": 0.168831
+    }
+  }
+}
