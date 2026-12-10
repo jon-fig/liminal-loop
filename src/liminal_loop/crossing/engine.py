@@ -272,8 +272,12 @@ class Engine:
         self.new_session()
 
     def new_session(self) -> None:
-        for aid in self.agent_ids:
-            self.agent_memories[aid] = AgentMemory()
+        # Rebuild memory only for autonomous participants.  The human-controlled
+        # Overseer intentionally has no autonomous agent memory, even after a
+        # full session reset.
+        self.agent_memories = {
+            aid: AgentMemory() for aid in self.agent_ids if aid != "overseer"
+        }
         self.memory = self.agent_memories
         self.attempt_history = []
         self.failure_records = []

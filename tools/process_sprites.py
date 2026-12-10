@@ -80,31 +80,41 @@ def process_all(
         idle_clean = _clean_alpha(idle_cell)
         idle_bbox = idle_clean.getbbox()
         idle_h = (idle_bbox[3] - idle_bbox[1]) if idle_bbox else idle_cell_h
-        scale = TARGET_IDLE_HEIGHT / max(1, idle_h)
 
         sheet = Image.open(sheet_files[char_id]).convert("RGBA")
         cell_w = sheet.width // 4
         cell_h = sheet.height // 2
 
-        # Map 8-frame sheet (4 cols x 2 rows) + idle_0 from characters_idle.webp
+        # One canonical neutral standing pose from the individual sheet defines
+        # the uniform scale for that sheet.  Every action frame (walk/jump/fall/
+        # land) uses this same scale, so intentional pose changes are preserved
+        # without independently stretching each frame.
+        canonical = _clean_alpha(sheet.crop((0, 0, cell_w, cell_h)))
+        canonical_bbox = canonical.getbbox()
+        canonical_h = (canonical_bbox[3] - canonical_bbox[1]) if canonical_bbox else cell_h
+        sheet_scale = TARGET_IDLE_HEIGHT / max(1, canonical_h)
+
+        # The idle sheet is a different-resolution render of the same approved
+        # artwork.  Compensate for its source cell size so the idle pose uses
+        # exactly the same effective scale as the individual-sheet frames.
+        idle_scale = sheet_scale * (cell_h / max(1, idle_cell_h))
+
+        # Both idle frames use the single approved idle pose from the original
+        # idle sheet.  The previous sheet-based idle_1 had visibly different
+        # proportions (and an arms-raised pose), causing Mark and the Overseer
+        # to oscillate in size while idling.  A static approved idle pose is
+        # preferred over that oscillation.
         raw_frames: Dict[str, Image.Image] = {
             "idle_0": idle_cell,
+            "idle_1": idle_cell,
             "walk_0": sheet.crop((0 * cell_w, 0, 1 * cell_w, cell_h)),
             "walk_1": sheet.crop((1 * cell_w, 0, 2 * cell_w, cell_h)),
             "walk_2": sheet.crop((2 * cell_w, 0, 3 * cell_w, cell_h)),
             "walk_3": sheet.crop((3 * cell_w, 0, 4 * cell_w, cell_h)),
-            "idle_1": sheet.crop((0 * cell_w, cell_h, 1 * cell_w, 2 * cell_h)),
             "jump": sheet.crop((1 * cell_w, cell_h, 2 * cell_w, 2 * cell_h)),
             "fall": sheet.crop((2 * cell_w, cell_h, 3 * cell_w, 2 * cell_h)),
             "land": sheet.crop((3 * cell_w, cell_h, 4 * cell_w, 2 * cell_h)),
         }
-
-        # Use uniform per-character scale derived from idle_0, with a separate scale
-        # for the 8-frame sheet if its cell height differs from idle_sheet.
-        sheet_idle1_clean = _clean_alpha(raw_frames["idle_1"])
-        sheet_idle1_bbox = sheet_idle1_clean.getbbox()
-        sheet_idle1_h = (sheet_idle1_bbox[3] - sheet_idle1_bbox[1]) if sheet_idle1_bbox else cell_h
-        sheet_scale = TARGET_IDLE_HEIGHT / max(1, sheet_idle1_h)
 
         char_out = output_dir / char_id
         char_out.mkdir(parents=True, exist_ok=True)
@@ -112,7 +122,7 @@ def process_all(
         walk_frames: List[Image.Image] = []
 
         for f_idx, fname in enumerate(FRAME_NAMES):
-            f_scale = scale if fname == "idle_0" else sheet_scale
+            f_scale = idle_scale if fname.startswith("idle_") else sheet_scale
             norm = _normalize_frame(raw_frames[fname], f_scale)
             out_path = char_out / f"{fname}.png"
             norm.save(out_path, format="PNG", optimize=True)
@@ -135,7 +145,7 @@ def process_all(
 
         manifest["characters"][char_id] = {
             "frames": frame_paths,
-            "idle_scale": round(scale, 6),
+            "idle_scale": round(idle_scale, 6),
             "sheet_scale": round(sheet_scale, 6),
         }
 

@@ -48,12 +48,15 @@ def main():
                                participation=args.participation)
         use_llm = False
         settings = None
-        if not args.offline and args.controller != "offline":
+        # Solo is purely human-controlled: no provider configuration or
+        # inference requests are ever needed.
+        solo_mode = args.participation == "solo"
+        if not args.offline and args.controller != "offline" and not solo_mode:
             try:
                 settings = Settings.load()
             except ValueError:
                 settings = None
-            if args.controller == "llm":
+            if args.controller == "llm" and not solo_mode:
                 try:
                     settings = Settings.load()
                 except ValueError as exc:
@@ -63,10 +66,15 @@ def main():
         if use_llm:
             try:
                 from .crossing.llm_controller import crossing_llm_controllers
-                controllers = crossing_llm_controllers(settings, engine.agent_ids)
-                engine.controllers.update(controllers)
-                for aid, c in controllers.items():
-                    engine.scheduler.set_controller(aid, c)
+                # The human-controlled Overseer never gets an autonomous LLM
+                # controller (and therefore no artificial agent memory).
+                autonomous_ids = [aid for aid in engine.agent_ids
+                                  if aid != engine.human_participant]
+                if autonomous_ids:
+                    controllers = crossing_llm_controllers(settings, autonomous_ids)
+                    engine.controllers.update(controllers)
+                    for aid, c in controllers.items():
+                        engine.scheduler.set_controller(aid, c)
             except ValueError as exc:
                 parser.error(str(exc))
         if args.headless is not None and args.participation in ("solo", "cooperative"):

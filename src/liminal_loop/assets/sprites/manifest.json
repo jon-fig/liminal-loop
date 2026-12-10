@@ -31,8 +31,8 @@
         "fall": "overseer/fall.png",
         "land": "overseer/land.png"
       },
-      "idle_scale": 0.117914,
-      "sheet_scale": 0.147727
+      "idle_scale": 0.117987,
+      "sheet_scale": 0.171617
     },
     "jay": {
       "frames": {
@@ -61,8 +61,8 @@
         "fall": "mark/fall.png",
         "land": "mark/land.png"
       },
-      "idle_scale": 0.112069,
-      "sheet_scale": 0.147727
+      "idle_scale": 0.111719,
+      "sheet_scale": 0.1625
     },
     "stan": {
       "frames": {
